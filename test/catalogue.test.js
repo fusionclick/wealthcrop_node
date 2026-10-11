@@ -382,7 +382,69 @@ describe("hidden schemes", () => {
     resetHiddenCache();
     const hidden = await getHidden();
     assert.equal(hidden.codes.size, 0);
+    assert.equal(hidden.hideDirect, false, "a cold outage hides no Direct plan either");
     assert.equal(isHidden(hidden, { scheme_bse_code: "ANY" }), false);
+  });
+
+  // Client 2026-10-09 — Admin → Fund Catalogue "Hide all Direct plans".
+  it("hides every Direct plan only while the admin switch is on, by the catalogue's own plan rule", () => {
+    const { mapScheme } = require("../src/mf/scheme");
+    const off = { codes: new Set(), isins: new Set(), hideDirect: false };
+    const on = { ...off, hideDirect: true };
+    const direct = mapScheme({ scheme_name: "Alpha Flexi Cap Fund - Direct Plan - Growth", scheme_bse_code: "A-DG" });
+    const regular = mapScheme({ scheme_name: "Alpha Flexi Cap Fund - Growth", scheme_bse_code: "A-GR" });
+
+    assert.equal(isHidden(off, direct), false);
+    assert.equal(isHidden(off, regular), false);
+    assert.equal(isHidden(on, direct), true);
+    assert.equal(isHidden(on, regular), false);
+    // An unmapped BSE row goes through planOf: scheme_plan says Direct though the name does not.
+    assert.equal(isHidden(on, { scheme_bse_code: "B-DG", scheme_plan: "DIRECT", scheme_name: "Beta Fund" }), true);
+    // A bare code (the order path) is not guessed at; checkSuitability refuses Direct buys there.
+    assert.equal(isHidden(on, { scheme_bse_code: "A-DG" }), false);
+    // A list from before the switch existed has no hideDirect key at all.
+    assert.equal(isHidden({ codes: new Set(), isins: new Set() }, direct), false);
+  });
+
+  it("reads the switch from Laravel's hidden-schemes payload and keeps the last value through an outage", async () => {
+    const http = require("node:http");
+    let reply = { status: true, data: { codes: [], isins: [], hide_direct_plans: true } };
+    const laravel = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (!reply) {
+          res.writeHead(500);
+          return res.end();
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(reply));
+      });
+    });
+    await new Promise((resolve) => laravel.listen(0, "127.0.0.1", resolve));
+    const config = require("../src/config").configData;
+    const realUrl = config.investorUrl;
+    const realNow = Date.now;
+    const warn = console.warn;
+    try {
+      config.investorUrl = `http://127.0.0.1:${laravel.address().port}/investor-data`;
+      resetHiddenCache();
+      assert.equal((await getHidden()).hideDirect, true);
+
+      reply = null;
+      console.warn = () => {};
+      Date.now = () => realNow() + 6 * 60 * 1000; // past the 5-minute TTL
+      assert.equal((await getHidden()).hideDirect, true, "an outage keeps the last known switch");
+
+      reply = { status: true, data: { codes: [], isins: [] } };
+      Date.now = () => realNow() + 12 * 60 * 1000;
+      assert.equal((await getHidden()).hideDirect, false, "a Laravel that does not send the key hides no Direct plan");
+    } finally {
+      Date.now = realNow;
+      console.warn = warn;
+      config.investorUrl = realUrl;
+      laravel.close();
+      resetHiddenCache();
+    }
   });
 });
 

@@ -47,6 +47,21 @@ describe("holdings fold onto scheme + folio", () => {
     controller.handleTrxnRequest = realHandle;
   });
 
+  it("a failed or malformed BSE holdings read is unavailable rather than an empty confirmed book", async () => {
+    for (const response of [
+      { status: "error", message: "Provider disconnected" },
+      { status: "success", data: { lists: {} } },
+      { status: "success", data: {} },
+    ]) {
+      controller.handleTrxnRequest = async (method, reqObj, res) => res.json(response);
+      const res = fakeRes();
+      await controller.getClientPortfolio({ ucc: "QAUCC0001", body: {} }, res);
+      assert.equal(res.code, 502);
+      assert.equal(res.body.status, "error");
+      assert.equal(res.body.data?.holdings, undefined);
+    }
+  });
+
   it("three purchases in one folio are one holding carrying the total", async () => {
     stubBse([order({ amount: 10000, units: 200 }), order({ amount: 12000, units: 240 }), order({ amount: 4000, units: 80 })]);
 

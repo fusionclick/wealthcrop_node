@@ -15,6 +15,8 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
+import utils.transport
+import utils.session
 # A statement is issued to a PAN, and casImport refuses one whose PAN is not the signed-in
 # investor's (cas_pan_mismatch, 403). So testing the import against a real account means
 # building a copy issued to THAT account's PAN — otherwise the upload is rejected before a

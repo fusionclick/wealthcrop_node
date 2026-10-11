@@ -395,6 +395,7 @@ function query(
   {
     search = "",
     category = "",
+    amc = "",
     isin = "",
     scheme_code = "",
     plan = "",
@@ -433,6 +434,15 @@ function query(
     );
   }
   if (category) rows = rows.filter((f) => matchesCategory(f, category));
+  // Client 2026-10-09 — one fund house. BSE leaves scheme_amc_name empty on some rows, and
+  // every scheme name starts with its AMC's brand, so the name prefix is the fallback.
+  // Word-bounded, so "Quant" does not sweep in Quantum's schemes.
+  const house = String(amc || "").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (house) {
+    const inAmc = new RegExp(`\\b${house}\\b`, "i");
+    const atStart = new RegExp(`^${house}\\b`, "i");
+    rows = rows.filter((f) => inAmc.test(f.scheme_amc_name || "") || atStart.test(f.name || ""));
+  }
   // Audit #11 — the catalogue's own classification, exactly as `facets` offers it.
   const cat = String(schemeCategory || "").trim().toLowerCase();
   if (cat) rows = rows.filter((f) => String(f.category || "").toLowerCase() === cat);

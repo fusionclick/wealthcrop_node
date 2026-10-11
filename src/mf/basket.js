@@ -52,4 +52,25 @@ async function basketPlan(req, id) {
   }
 }
 
-module.exports = { splitByWeight, basketPlan };
+/**
+ * Client 2026-10-09 — "require explicit user OTP authorization for order placement". Laravel
+ * issued the code to the investor's email; this spends it (single use). false for a wrong,
+ * expired or spent code, and false when Laravel cannot be reached — no OTP check, no orders.
+ */
+async function consumeOrderOtp(req, otp) {
+  if (!/^\d{6}$/.test(String(otp || ""))) return false;
+  const base = String(configData.investorUrl || "").replace(/\/investor-data\/?$/, "");
+  try {
+    const res = await axios.post(
+      `${base}/orders/otp/consume`,
+      { otp: String(otp) },
+      { timeout: 15000, headers: { authorization: req.headers?.authorization, accept: "application/json" } }
+    );
+    return res?.data?.status === true;
+  } catch (err) {
+    console.warn("[basket] otp not accepted:", err.response?.status || err.message);
+    return false;
+  }
+}
+
+module.exports = { splitByWeight, basketPlan, consumeOrderOtp };

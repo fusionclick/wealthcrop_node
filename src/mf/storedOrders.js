@@ -57,8 +57,9 @@ async function storedOrders(req) {
     scheme_bse_code: o.scheme_bse_code || "",
     type: normaliseType(o.order_type),
     amount: Number(o.inv_amo || 0),
-    units: 0,
-    nav: 0,
+    units: o.allotted_units == null ? null : Number(o.allotted_units),
+    nav: o.allotment_nav == null ? null : Number(o.allotment_nav),
+    isin: o.scheme_isin || "",
     folio: o.folio || "",
     status: o.status || "",
     remarks: "",
@@ -94,12 +95,21 @@ function statusChanges(stored = [], live = []) {
     if (row?.id == null) continue;
     const hit = byId.get(String(row.id));
     const state = orderState(hit?.status);
-    if (!state || state === String(row.status || "").toLowerCase()) continue;
+    if (!state) continue;
+    const details = {};
+    if (Number(hit.units) > 0) details.allotted_units = Number(hit.units);
+    if (Number(hit.nav) > 0) details.allotment_nav = Number(hit.nav);
+    if (hit.isin) details.scheme_isin = String(hit.isin);
+    if (hit.folio) details.folio = String(hit.folio);
+    const changed = Object.entries(details).some(([key, value]) =>
+      value !== ({ allotted_units: row.units, allotment_nav: row.nav, scheme_isin: row.isin, folio: row.folio })[key]);
+    if (state === String(row.status || "").toLowerCase() && !changed) continue;
     out.push({
       bse_order_id: Number(row.id),
       state,
       bse_status: String(hit.status).slice(0, 40),
       remarks: String(hit.remarks || "").slice(0, 300),
+      ...details,
     });
   }
   return out;
@@ -120,8 +130,9 @@ const headersOf = (req) => ({
  */
 async function reportStatusChanges(req, changes = []) {
   if (!changes.length || !req?.headers?.authorization) return false;
+  if (!process.env.ORDER_SYNC_SECRET) return false;
   try {
-    await axios.post(laravel("/bse/order-status"), { updates: changes }, { timeout: 15000, headers: headersOf(req) });
+    await axios.post(laravel("/bse/order-status"), { updates: changes }, { timeout: 15000, headers: { ...headersOf(req), "X-Order-Sync-Secret": process.env.ORDER_SYNC_SECRET } });
     return true;
   } catch (err) {
     console.warn("[orders] status sync failed:", err.response?.status || err.message);

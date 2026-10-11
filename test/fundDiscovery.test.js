@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { pickScheme, effectiveLockIn, minSources, subCategoryOf, matchesCategory, categorySearch } = require("../src/mf/scheme");
+const { pickScheme, effectiveLockIn, minSources, subCategoryOf, matchesCategory, categorySearch, listCacheKey } = require("../src/mf/scheme");
 const { query, facetsOf } = require("../src/mf/catalogue");
 const { documentsUrl } = require("../src/mf/kuvera");
 
@@ -144,6 +144,40 @@ describe("#11 catalogue ranking & filtering", () => {
     assert.equal(query(list, { category: "high_return", sort: "name", order: "asc" }).lists[0].name, "A LARGE");
     assert.equal(categorySearch("high_return"), "");
     assert.equal(categorySearch("5_star_funds"), "");
+  });
+
+  test("client 2026-10-09: Flexi Cap / ELSS / Balanced Advantage collections and the AMC filter", () => {
+    const funds = [
+      row({ name: "PARAG PARIKH FLEXI CAP FUND - REGULAR PLAN", subType: "Equity • Flexi Cap Fund", scheme_amc_name: "PPFAS Mutual Fund" }),
+      row({ name: "AXIS ELSS TAX SAVER FUND - REGULAR GROWTH", subType: "Equity • ELSS", scheme_amc_name: null }),
+      row({ name: "HDFC BALANCED ADVANTAGE FUND - REGULAR PLAN", category: "Hybrid", subType: "Hybrid • Dynamic Asset Allocation", scheme_amc_name: "HDFC Mutual Fund" }),
+      row({ name: "HDFC LARGE CAP FUND - REGULAR PLAN", scheme_amc_name: "HDFC Mutual Fund" }),
+    ];
+    const names = (q) => query(funds, { length: 50, ...q }).lists.map((f) => f.name);
+    assert.deepEqual(names({ category: "flexi_cap" }), [funds[0].name]);
+    assert.deepEqual(names({ category: "elss" }), [funds[1].name]);
+    assert.deepEqual(names({ category: "balanced_advantage" }), [funds[2].name]);
+    assert.deepEqual(names({ amc: "hdfc" }), [funds[2].name, funds[3].name]);
+    // No scheme_amc_name on the row: the name's brand prefix still places it.
+    assert.deepEqual(names({ amc: "Axis" }), [funds[1].name]);
+    const quant = [row({ name: "QUANT SMALL CAP FUND", scheme_amc_name: "Quant Mutual Fund" }), row({ name: "QUANTUM LONG TERM EQUITY FUND", scheme_amc_name: "Quantum Mutual Fund" })];
+    assert.deepEqual(query(quant, { amc: "Quant" }).lists.map((f) => f.name), ["QUANT SMALL CAP FUND"], "Quant is not Quantum");
+    assert.notEqual(listCacheKey({ amc: "hdfc" }), listCacheKey({ amc: "sbi" }), "two AMCs must not share a cached page");
+  });
+
+  test("client 2026-10-09: SEBI-category menu groups", () => {
+    const is = (name, slug, subType = "") => matchesCategory(row({ name, subType }), slug);
+    assert.equal(is("HDFC MID CAP OPPORTUNITIES FUND", "mid_small_cap"), true);
+    assert.equal(is("SBI LARGE & MIDCAP FUND", "mid_small_cap", "Equity • Large & Mid Cap Fund"), false, "Large & Mid is its own category");
+    assert.equal(is("NIPPON INDIA MULTI CAP FUND", "flexi_multi_cap"), true);
+    assert.equal(is("HDFC OVERNIGHT FUND", "liquid_overnight"), true);
+    assert.equal(is("ICICI PRUDENTIAL ULTRA SHORT TERM FUND", "ultra_short_low", "Debt • Ultra Short Duration"), true);
+    assert.equal(is("SBI MAGNUM GILT FUND", "corporate_bond_gilt"), true);
+    assert.equal(is("ICICI PRUDENTIAL MULTI-ASSET FUND", "multi_asset"), true);
+    assert.equal(is("UTI NIFTY 50 INDEX FUND", "index_funds"), true);
+    assert.equal(is("NIPPON INDIA ETF NIFTY 50 BEES", "index_funds", "Other • Index / ETF"), false, "an ETF is not an index fund");
+    assert.equal(is("BHARAT BOND ETF APRIL 2030", "target_maturity", "Debt • Target Maturity"), true);
+    assert.equal(is("EDELWEISS NIFTY PSU BOND PLUS SDL APR 2027 50:50 INDEX FUND", "index_funds"), false, "target maturity index is its own group");
   });
 
   test("Search's Growth / ETF / IDCW / Dividend tags are server-side filters", () => {
