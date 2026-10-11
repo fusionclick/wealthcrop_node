@@ -7,6 +7,7 @@ const http = require("node:http");
 
 const UCC = "USRWC009";
 const TOKEN = "Bearer test-token-0123456789abcdef";
+process.env.ORDER_SYNC_SECRET = "qa-order-sync-secret";
 
 // ── Laravel stub ─────────────────────────────────────────────────────────────────────────
 const investor = (over = {}) => ({
@@ -51,6 +52,8 @@ const laravel = http.createServer((req, res) => {
       mandates = [row, ...mandates.filter((m) => m !== row && !(body.exch_mandate_id && m.exch_mandate_id === body.exch_mandate_id))];
       return send(200, { status: true, data: row });
     }
+    // Client 2026-10-09 — the basket order's OTP; "123456" is the investor's live code.
+    if (path.endsWith("/orders/otp/consume")) return body?.otp === "123456" ? send(200, { status: true }) : send(422, { status: false });
     if (/\/baskets\/\d+\/checkout$/.test(path)) {
       return basketPlanBody ? send(200, { status: true, data: basketPlanBody }) : send(404, { status: false });
     }
@@ -455,7 +458,7 @@ describe("Audit #11 — basket checkout", () => {
     { code: "007G", name: "Fund A", asset_type: "mutual_fund", weight: 60 },
     { code: "008G", name: "Fund B", asset_type: "mutual_fund", weight: 40 },
   ];
-  const checkout = (amount, over = {}) => post("/basketCheckout", { data: { basket_id: 3, amount, acknowledged: ACKS(), ...over } });
+  const checkout = (amount, over = {}) => post("/basketCheckout", { data: { basket_id: 3, amount, acknowledged: ACKS(), otp: "123456", ...over } });
 
   it("places one purchase per fund, split by weight, and records each in Laravel", async () => {
     basketPlanBody = plan(two);
@@ -474,6 +477,17 @@ describe("Audit #11 — basket checkout", () => {
     assert.equal(r.body.code, "basket_leg_refused");
     assert.deepEqual(r.body.data.legs.map((l) => l.result), ["not_placed", "refused"]);
     assert.match(r.body.data.legs[1].reason, /Minimum investment/);
+    assert.deepEqual(sent("purchaseNewOrder"), []);
+    assert.deepEqual(postsTo("/orders/otp/consume"), [], "a refused basket does not spend the OTP");
+  });
+
+  it("client 2026-10-09: without the investor's OTP nothing is placed", async () => {
+    basketPlanBody = plan(two);
+    for (const otp of [undefined, "", "999999"]) {
+      const r = await checkout(20000, { otp });
+      assert.equal(r.status, 403);
+      assert.equal(r.body.code, "otp_required");
+    }
     assert.deepEqual(sent("purchaseNewOrder"), []);
   });
 

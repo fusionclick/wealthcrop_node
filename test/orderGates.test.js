@@ -135,6 +135,13 @@ describe("Audit #48 — order status sync", () => {
 });
 
 describe("Audit #11 — splitting a basket amount by its weights", () => {
+  it("syncs late allotment fields once even when the final status has not changed", () => {
+    const live = [{ id: 88, status: "ALLOTTED", units: 12.345678, nav: 100.25, folio: "F123", isin: "INF123456789" }];
+    const stored = [{ id: 88, status: "completed", units: null, nav: null }];
+    assert.equal(statusChanges(stored, live).length, 1);
+    assert.equal(statusChanges(stored, live)[0].allotted_units, 12.345678);
+    assert.deepEqual(statusChanges([{ ...stored[0], ...live[0], status: "completed" }], live), []);
+  });
   it("adds back to the amount to the paisa", () => {
     const parts = splitByWeight(1000, [33.33, 33.33, 33.34]);
     assert.equal(Math.round(parts.reduce((a, b) => a + b, 0) * 100), 100000);

@@ -17,7 +17,7 @@ const { kycFromUcc, uccPan, investorPan } = require("../mf/kyc");
 const { pdfLines, parseCas, casHoldings } = require("../mf/cas");
 const { answer: qaAnswer, qaScheme } = require("../mf/qaFixtures");
 const { MODES: MANDATE_MODES, validVpa, buildMandateRegisterPayload, mandateOutcome, recordMandate, storedMandates } = require("../mf/mandate");
-const { splitByWeight, basketPlan } = require("../mf/basket");
+const { splitByWeight, basketPlan, consumeOrderOtp } = require("../mf/basket");
 const {
   buildXspRegisterPayload,
   validateSip,
@@ -1110,6 +1110,12 @@ class StarMFController {
           legal_entity: dist.legal_entity,
           arn: dist.arn,
           line: dist.line,
+          valid_from: dist.valid_from || "",
+          valid_until: dist.valid_until || "",
+          address: dist.address || "",
+          terms_url: dist.terms_url || "",
+          privacy_url: dist.privacy_url || "",
+          charter_url: dist.charter_url || "",
         },
         // §1.B — the commission structure must be a FUNCTIONAL hyperlink at checkout.
         // Audit #32 — the page is always linked (it says plainly when rates are not yet
@@ -1213,14 +1219,15 @@ class StarMFController {
         //
         // Today's price still travels as `current_nav` for the UI to show beside it. It is
         // not needed for valuation: the portfolio prices every external holding from the
-        // live AMFI feed on each render (liveNav in ExternalMF), so a saved statement NAV
-        // is only the fallback for a scheme the feed does not carry.
+        // live AMFI feed on each render (liveNav in ExternalMF). A saved statement NAV
+        // stays historical when the current feed does not carry the scheme.
         if (Number(match.nav) > 0) {
           row.current_nav = Number(match.nav);
           // Statement printed no NAV of its own — then today's is the only price there is.
           if (!(Number(row.nav) > 0)) {
             row.nav = Number(match.nav);
             row.nav_source = "catalogue";
+            row.nav_date = match.nav_date || null;
           }
         }
       } catch (e) {
@@ -1863,7 +1870,10 @@ class StarMFController {
       // ponytail: order_list `data.lists` deta hai, `items` nahi — success response se
       // confirmed. Purane keys fallback ke taur par rakhe hain.
       const HELD = new Set(["ALLOTTED", "ACCEPTED", "PAID"]);
-      const rows = result?.data?.lists || result?.data?.items || result?.items || [];
+      const rows = result?.data?.lists ?? result?.data?.items ?? result?.items;
+      if (result?._status >= 400 || result?.status === false || ["error", "failed", "failure"].includes(String(result?.status).toLowerCase()) || !Array.isArray(rows)) {
+        return res.status(502).json({ status: "error", message: "BSE holdings are unavailable. The last reported snapshot has not been cleared." });
+      }
       const items = rows.filter((o) => !o?.status || HELD.has(String(o.status).toUpperCase()));
       // order_list names the scheme but never its category, so every row used to fall back
       // to the literal "Mutual Fund" and the portfolio allocation pie drew one slice —
@@ -2036,6 +2046,7 @@ class StarMFController {
         units: Number(o.units || 0),
         nav: Number(o.nav || 0),
         folio: o.folio_num || o.folio || "",
+        isin: o.scheme_isin || o.isin || "",
         status: o.status || "",
         remarks: o.remarks || o.message || "",
       }));
@@ -2283,7 +2294,7 @@ class StarMFController {
         return copy;
       });
 
-      const lookedUp = q.search || q.isin || q.scheme_code || q.category;
+      const lookedUp = q.search || q.isin || q.scheme_code || q.category || q.amc;
       if (!lists.length && !fetched && !lookedUp) {
         // stale-if-error: kal ka catalogue dikhana 502 se behtar hai.
         const stale = getListCache(cacheKey, true);
@@ -3264,6 +3275,8 @@ class StarMFController {
       legs.push({
         code: l.code,
         name: l.name || mapScheme(scheme || {}).name || l.code,
+        isin: scheme?.scheme_isin || null,
+        category: scheme ? mapScheme(scheme).category : null,
         weight: Number(l.weight),
         amount: shares[i],
         reason: isHidden(hidden, { scheme_bse_code: l.code }) ? "This scheme is not available for investment." : limits.ok ? null : limits.error,
@@ -3276,6 +3289,12 @@ class StarMFController {
         message: "Nothing was placed — at least one fund cannot take its share of this amount.",
         data: { legs: legs.map((l) => ({ ...l, result: l.reason ? "refused" : "not_placed" })) },
       });
+    }
+
+    // Client 2026-10-09 — the investor's OTP authorises the whole multi-leg order. Spent only
+    // now, after every leg has passed its checks, so a basket refused above does not burn it.
+    if (!(await consumeOrderOtp(req, input.otp))) {
+      return res.status(403).json({ status: "error", code: "otp_required", message: "Enter the OTP sent to your email to authorise these orders." });
     }
 
     const results = [];
@@ -3317,6 +3336,8 @@ class StarMFController {
           mem_ord_ref_id: out.data.items[0].mem_ord_ref_id || mem,
           scheme_name: l.name,
           scheme_bse_code: l.code,
+          scheme_isin: l.isin,
+          scheme_category: l.category,
           inv_amo: l.amount,
           order_type: "purchase",
         });

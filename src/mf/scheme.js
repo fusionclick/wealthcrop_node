@@ -860,11 +860,14 @@ function parseListQuery(body = {}) {
   // Separate from `category`, which carries the collection slugs (gold_funds, large_cap…).
   const schemeCategory = String(body.schemeCategory || src.schemeCategory || "").trim();
   const subCategory = String(body.subCategory || src.subCategory || "").trim();
+  // Client 2026-10-09 — footer AMC links open the list pre-filtered to one fund house.
+  const amc = String(body.amc || src.amc || "").trim();
   return {
     start,
     length,
     search,
     category,
+    amc,
     isin,
     scheme_code,
     plan,
@@ -899,12 +902,36 @@ function categorySearch(category) {
   );
 }
 
+// Client 2026-10-09 — the collections that replaced "High Return"/"5 Star Funds", and the
+// SEBI-category groups of the Mutual Funds menu. Read off subType + name, like the cap rules.
+const TARGET_MATURITY = /target maturity|\bsdl\b|crisil[- ]ibx/;
+const SEBI_GROUPS = {
+  flexi_cap: (h) => /\bflexi[- ]?cap\b/.test(h),
+  flexi_multi_cap: (h) => /\bflexi[- ]?cap\b|\bmulti[- ]?cap\b/.test(h),
+  // "Large & Mid Cap" is its own SEBI category, not a mid cap fund.
+  mid_small_cap: (h) => /\bmid ?cap\b|\bsmall ?cap\b/.test(h) && !/large (&|and) mid/.test(h),
+  elss: (h) => /\belss\b|tax saver|tax saving/.test(h),
+  liquid_overnight: (h) => /\bliquid\b|\bovernight\b/.test(h),
+  ultra_short_low: (h) => /ultra short|low duration/.test(h),
+  corporate_bond_gilt: (h) => /corporate bond|\bgilt\b/.test(h),
+  balanced_advantage: (h) => /balanced advantage|dynamic asset allocation/.test(h),
+  multi_asset: (h) => /multi[- ]?asset/.test(h),
+  hybrid_aggressive_conservative: (h) => /aggressive hybrid|conservative hybrid/.test(h),
+  target_date: (h) => /target date|life ?cycle/.test(h),
+  // An ETF is exchange-traded, not an index fund, even when BSE files both as "Index / ETF".
+  index_funds: (h) => /\bindex\b/.test(h) && !/\betf\b/.test(h) && !TARGET_MATURITY.test(h),
+  target_maturity: (h) => TARGET_MATURITY.test(h),
+};
+
 function matchesCategory(item, category) {
   if (!category) return true;
   const hay = `${item.subType || ""} ${item.name || ""} ${item.category || ""}`.toLowerCase();
   if (category === "large_cap") return hay.includes("large cap") || hay.includes("large & mid");
   if (category === "mid_cap") return /\bmid cap\b/.test(hay) || hay.includes("large & mid");
   if (category === "small_cap") return hay.includes("small cap");
+  // Client 2026-10-09 — the compliant collections and the SEBI-category menu.
+  const rule = SEBI_GROUPS[category];
+  if (rule) return rule(hay);
   if (category === "kotak_funds") {
     return /kotak/i.test(`${item.scheme_amc_name || ""} ${item.name || ""}`);
   }
@@ -940,6 +967,7 @@ function listCacheKey(q = {}, limits = null) {
     limits?.minLumpsum ?? "",
     limits?.minSip ?? "",
     q.category,
+    q.amc,
     q.search,
     q.start,
     q.length,
