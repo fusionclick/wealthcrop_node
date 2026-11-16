@@ -594,3 +594,44 @@ describe("Roadmap 3.1 / QA B2 — the scheduled poll", () => {
     assert.deepEqual(sent("getAllOrders"), []);
   });
 });
+
+describe("Roadmap 3.3 / QA B21 — an RM-started SIP change is spent when it reaches BSE", () => {
+  const sip = { reg_no: "SIP9", ucc: UCC, sxp_type: "SIP", status: "active", src_scheme: "007G", scheme: "007G", amount: 5000, freq: "m", txn_date: 5, start_date: "2025-01-05", end_date: "2030-01-05", ninstallments: 60 };
+  const rmAcks = () => [...ACKS().filter((k) => k !== "execution_only"), "rm_assisted:E654321"];
+  before(() => {
+    controller.trxnService.cancelXsp = async (_t, payload) => (bse.push(["cancelXsp", payload]), { status: "success", data: {} });
+  });
+
+  it("a cancel naming its approval asks under kind sip_cancel, with the registration as the key", async () => {
+    xspList = [sip];
+    let seen = null;
+    approvalDecision = (body) => ((seen = body), { status: true, decision: "allow" });
+    const r = await post("/cancelXsp", { data: { reg_no: "SIP9", approval_id: 60 } });
+    assert.equal(r.status, 200);
+    assert.deepEqual([seen.kind, seen.scheme_code, seen.approval_id], ["sip_cancel", "SIP9", 60]);
+    assert.equal(sent("cancelXsp").length, 1);
+  });
+
+  it("a cancel whose approval cannot be recorded spent never reaches BSE", async () => {
+    xspList = [sip];
+    approvalDecision = () => null;
+    const r = await post("/cancelXsp", { data: { reg_no: "SIP9", approval_id: 61 } });
+    assert.equal(r.status, 403);
+    assert.deepEqual(sent("cancelXsp"), []);
+  });
+
+  it("a modify naming its approval asks under kind sip_modify", async () => {
+    xspList = [sip];
+    let seen = null;
+    approvalDecision = (body) => ((seen = body), { status: true, decision: "allow" });
+    const r = await post("/modifyXsp", { data: { reg_no: "SIP9", amount: 7500, freq: "m", start_date: "2099-01-05", acknowledged: rmAcks(), approval_id: 62 } });
+    assert.ok(seen, `modify answered ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    assert.deepEqual([seen?.kind, seen?.scheme_code, seen?.amount, seen?.approval_id], ["sip_modify", "SIP9", 7500, 62]);
+  });
+
+  it("the investor's own cancel still never asks", async () => {
+    xspList = [sip];
+    await post("/cancelXsp", { data: { reg_no: "SIP9" } });
+    assert.deepEqual(postsTo("/order-approvals/check"), []);
+  });
+});

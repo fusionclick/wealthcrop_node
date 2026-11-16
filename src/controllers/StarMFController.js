@@ -1486,13 +1486,18 @@ class StarMFController {
 
   /** Ticket 20 — cancel an active SIP. */
   cancelXsp = async (req, res) =>
-    this.withOwnedSip(req, res, (sip, regNo, input) => {
+    this.withOwnedSip(req, res, async (sip, regNo, input) => {
       // Eligibility is BSE's word on the registration, not the browser's. A SIP already
       // cancelled or expired must not be sent again — BSE answers that with a code the
       // investor cannot act on.
       const status = String(sip.status || sip.sxp_status || "").toLowerCase();
       if (/cancel|close|expire|stop/.test(status)) {
         return res.status(409).json({ status: "error", message: "This SIP is already cancelled." });
+      }
+      // Roadmap 3.3 / QA B21 — a cancel the client's RM started, now authorised: spend it, once.
+      if (input.approval_id) {
+        const held = await checkApproval(req, { kind: "sip_cancel", scheme_code: regNo, amount: 0, approval_id: input.approval_id });
+        if (held) return res.status(403).json(held);
       }
       return this.handleTrxnRequest(
         "cancelXsp",
@@ -1557,7 +1562,12 @@ class StarMFController {
 
       // A modification registers a fresh SIP, so it is a new purchase instruction and takes
       // the same gates. Skipping it here would make /modifyXsp the way around them.
-      const gate = await this.gateOrder(req, await this.lookupScheme(intent.scheme));
+      // Roadmap 3.3 / QA B21 — a modify the client's RM started names the approval it spends.
+      const gate = await this.gateOrder(req, await this.lookupScheme(intent.scheme), {
+        approval: input.approval_id
+          ? { kind: "sip_modify", scheme_code: regNo, scheme_name: "", amount: Number(intent.amount) || 0, approval_id: input.approval_id }
+          : null,
+      });
       if (gate) return res.status(gate.httpStatus || 403).json(gate);
 
       const kyc = req.investor?.kyc || {};
