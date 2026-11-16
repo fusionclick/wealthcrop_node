@@ -1,4 +1,4 @@
-const { describe, it } = require("node:test");
+const { describe, it, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { parseNavAll } = require("../src/mf/amfiNav");
 
@@ -204,6 +204,7 @@ describe("amfi catalogue fallback", () => {
   });
 
   it("stays empty when BSE is down and the flag is off, serves AMFI when it is on", async () => {
+    require("../src/mf/hidden").resetHiddenCache({}); // the sample row is a Direct plan; QA B5 "Both"
     const amfiMod = require("../src/mf/amfiNav");
     const realGet = amfiMod.getAmfiNavs;
     const realFlag = process.env.MF_AMFI_FALLBACK;
@@ -233,6 +234,7 @@ describe("amfi catalogue fallback", () => {
       assert.equal(on.list[0].source, "amfi");
     } finally {
       console.warn = warn;
+      require("../src/mf/hidden").resetHiddenCache();
       amfiMod.getAmfiNavs = realGet;
       if (realFlag === undefined) delete process.env.MF_AMFI_FALLBACK;
       else process.env.MF_AMFI_FALLBACK = realFlag;
@@ -286,6 +288,9 @@ describe("catalogue filters", () => {
 });
 
 describe("catalogue-wide filtering", () => {
+  // These check the plan filter's mechanics, so both plans must be on show (QA B5 "Both").
+  beforeEach(() => require("../src/mf/hidden").resetHiddenCache({}));
+  afterEach(() => require("../src/mf/hidden").resetHiddenCache());
   const amfiMod = require("../src/mf/amfiNav");
   const realGet = amfiMod.getAmfiNavs;
 
@@ -382,15 +387,16 @@ describe("hidden schemes", () => {
     resetHiddenCache();
     const hidden = await getHidden();
     assert.equal(hidden.codes.size, 0);
-    assert.equal(hidden.hideDirect, false, "a cold outage hides no Direct plan either");
+    assert.equal(hidden.visibility, "regular", "QA I30: a cold outage still shows no Direct plan");
     assert.equal(isHidden(hidden, { scheme_bse_code: "ANY" }), false);
   });
 
-  // Client 2026-10-09 — Admin → Fund Catalogue "Hide all Direct plans".
-  it("hides every Direct plan only while the admin switch is on, by the catalogue's own plan rule", () => {
+  // QA B5 — Admin → Fund Catalogue plan control: Regular only (default), Direct only, Both.
+  it("shows the plans the admin chose, by the catalogue's own plan rule", () => {
     const { mapScheme } = require("../src/mf/scheme");
-    const off = { codes: new Set(), isins: new Set(), hideDirect: false };
-    const on = { ...off, hideDirect: true };
+    const off = { codes: new Set(), isins: new Set(), visibility: "both" };
+    const on = { ...off, visibility: "regular" };
+    const directOnly = { ...off, visibility: "direct" };
     const direct = mapScheme({ scheme_name: "Alpha Flexi Cap Fund - Direct Plan - Growth", scheme_bse_code: "A-DG" });
     const regular = mapScheme({ scheme_name: "Alpha Flexi Cap Fund - Growth", scheme_bse_code: "A-GR" });
 
@@ -402,13 +408,16 @@ describe("hidden schemes", () => {
     assert.equal(isHidden(on, { scheme_bse_code: "B-DG", scheme_plan: "DIRECT", scheme_name: "Beta Fund" }), true);
     // A bare code (the order path) is not guessed at; checkSuitability refuses Direct buys there.
     assert.equal(isHidden(on, { scheme_bse_code: "A-DG" }), false);
-    // A list from before the switch existed has no hideDirect key at all.
-    assert.equal(isHidden({ codes: new Set(), isins: new Set() }, direct), false);
+    assert.equal(isHidden(directOnly, direct), false);
+    assert.equal(isHidden(directOnly, regular), true);
+    assert.equal(isHidden(directOnly, { scheme_bse_code: "A-GR" }), false, "the order path is never judged by plan");
+    // QA I30 — no setting at all means Regular only.
+    assert.equal(isHidden({ codes: new Set(), isins: new Set() }, direct), true);
   });
 
   it("reads the switch from Laravel's hidden-schemes payload and keeps the last value through an outage", async () => {
     const http = require("node:http");
-    let reply = { status: true, data: { codes: [], isins: [], hide_direct_plans: true } };
+    let reply = { status: true, data: { codes: [], isins: [], plan_visibility: "direct" } };
     const laravel = http.createServer((req, res) => {
       req.resume();
       req.on("end", () => {
@@ -428,16 +437,20 @@ describe("hidden schemes", () => {
     try {
       config.investorUrl = `http://127.0.0.1:${laravel.address().port}/investor-data`;
       resetHiddenCache();
-      assert.equal((await getHidden()).hideDirect, true);
+      assert.equal((await getHidden()).visibility, "direct");
 
       reply = null;
       console.warn = () => {};
       Date.now = () => realNow() + 6 * 60 * 1000; // past the 5-minute TTL
-      assert.equal((await getHidden()).hideDirect, true, "an outage keeps the last known switch");
+      assert.equal((await getHidden()).visibility, "direct", "an outage keeps the last known setting");
+
+      reply = { status: true, data: { codes: [], isins: [], hide_direct_plans: false } };
+      Date.now = () => realNow() + 12 * 60 * 1000;
+      assert.equal((await getHidden()).visibility, "both", "an older Laravel's switch, explicitly off, shows both");
 
       reply = { status: true, data: { codes: [], isins: [] } };
-      Date.now = () => realNow() + 12 * 60 * 1000;
-      assert.equal((await getHidden()).hideDirect, false, "a Laravel that does not send the key hides no Direct plan");
+      Date.now = () => realNow() + 18 * 60 * 1000;
+      assert.equal((await getHidden()).visibility, "regular", "QA I30: no setting at all is Regular only");
     } finally {
       Date.now = realNow;
       console.warn = warn;

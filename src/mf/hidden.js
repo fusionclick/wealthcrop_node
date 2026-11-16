@@ -7,7 +7,9 @@ const { planOf } = require("./scheme");
 const url = () => String(configData.investorUrl || "").replace(/\/investor-data\/?$/, "/hidden-schemes");
 
 const TTL_MS = 5 * 60 * 1000;
-let cache = { at: 0, codes: new Set(), isins: new Set(), hideDirect: false };
+// QA I30 — Regular only unless the admin chose otherwise, including before Laravel has answered.
+const VISIBILITY = ["regular", "direct", "both"];
+let cache = { at: 0, codes: new Set(), isins: new Set(), visibility: "regular" };
 let inFlight = null;
 
 const upper = (v) => String(v || "").trim().toUpperCase();
@@ -19,9 +21,9 @@ async function load() {
     at: Date.now(),
     codes: new Set((data.codes || []).map(upper).filter(Boolean)),
     isins: new Set((data.isins || []).map(upper).filter(Boolean)),
-    // Client 2026-10-09 — Admin → Fund Catalogue "Hide all Direct plans". Strictly `true`: an
-    // older Laravel that does not send the key leaves Direct plans as they were.
-    hideDirect: data.hide_direct_plans === true,
+    // QA B5 — Admin → Fund Catalogue plan control. A Laravel from before it sends only the old
+    // switch: explicitly off means both plans; anything else is Regular only (I30).
+    visibility: VISIBILITY.includes(data.plan_visibility) ? data.plan_visibility : data.hide_direct_plans === false ? "both" : "regular",
   };
 }
 
@@ -49,18 +51,21 @@ async function getHidden() {
   return inFlight;
 }
 
-// With the Direct switch on, a row is Direct by the catalogue's own rule: mapScheme's `plan`
-// when the row has been mapped, planOf (scheme_plan + name) when it has not. A bare code (the
-// order path) reads as Regular here — checkSuitability already refuses every Direct buy.
-const isHidden = (hidden, item = {}) =>
-  hidden.codes.has(upper(item.scheme_bse_code)) ||
-  hidden.isins.has(upper(item.scheme_isin)) ||
-  (hidden.hideDirect === true && (item.plan || planOf(item)) === "Direct");
+// A row's plan is the catalogue's own rule: mapScheme's `plan` when the row has been mapped,
+// planOf (scheme_plan + name) when it has not. A bare code (the order path) is not judged by
+// plan at all — checkSuitability already refuses every Direct buy there.
+const isHidden = (hidden, item = {}) => {
+  if (hidden.codes.has(upper(item.scheme_bse_code)) || hidden.isins.has(upper(item.scheme_isin))) return true;
+  const show = hidden.visibility || "regular";
+  if (show === "both" || !(item.plan || item.scheme_plan || item.scheme_name || item.name)) return false;
+  const direct = (item.plan || planOf(item)) === "Direct";
+  return show === "regular" ? direct : !direct;
+};
 
 function resetHiddenCache(seed = null) {
   cache = seed
-    ? { at: Date.now(), codes: new Set(seed.codes || []), isins: new Set(seed.isins || []), hideDirect: seed.hideDirect === true }
-    : { at: 0, codes: new Set(), isins: new Set(), hideDirect: false };
+    ? { at: Date.now(), codes: new Set(seed.codes || []), isins: new Set(seed.isins || []), visibility: seed.visibility || "both" }
+    : { at: 0, codes: new Set(), isins: new Set(), visibility: "regular" };
 }
 
 module.exports = { getHidden, isHidden, resetHiddenCache };
