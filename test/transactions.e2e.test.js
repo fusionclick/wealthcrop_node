@@ -45,7 +45,12 @@ const laravel = http.createServer((req, res) => {
     if (path.endsWith("/investor-data")) return send(200, investorBody);
     if (path.endsWith("/bse/get-order")) return send(200, { status: true, data: storedRows });
     if (path.endsWith("/order-approval-policy")) return send(200, { status: true, data: { threshold } });
-    if (path.endsWith("/order-approvals/check")) return send(200, approvalDecision(body));
+    if (path.endsWith("/order-approvals/check")) {
+      const decision = approvalDecision(body);
+      return decision ? send(200, decision) : send(500, { status: false });
+    }
+    // Roadmap 3.3 — the RM register an assisted declaration is checked against.
+    if (path.endsWith("/distributor")) return send(200, { status: true, data: { arn: "ARN-000001", rms: [{ euin: "E654321", name: "Test RM" }] } });
     if (path.endsWith("/mandates") && req.method === "GET") return send(200, { status: true, data: mandates });
     if (path.endsWith("/mandates")) {
       const row = { ...(mandates.find((m) => body.exch_mandate_id && m.exch_mandate_id === body.exch_mandate_id) || {}), ...body };
@@ -519,5 +524,73 @@ describe("Audit #11 — basket checkout", () => {
     assert.equal(r.status, 400);
     assert.match(r.body.message, /Only mutual funds/);
     assert.deepEqual(sent("purchaseNewOrder"), []);
+  });
+});
+
+describe("Roadmap 3.3 / QA A9 — an order the RM started, placed after the client's 2FA", () => {
+  const rmAcks = () => [...ACKS().filter((k) => k !== "execution_only"), "rm_assisted:E654321"];
+  before(async () => {
+    await require("../src/mf/distributor").getDistributor();
+  });
+
+  it("a redemption naming its approval is spent under kind redeem, and the RM's EUIN reaches BSE", async () => {
+    let seen = null;
+    approvalDecision = (body) => ((seen = body), { status: true, decision: "allow", approval_id: 44 });
+    const r = await post("/purchaseNewOrder", order({ type: "r", scheme: "007G", amount: 2000, folio: "F1" }, { approval_id: 44, acknowledged: rmAcks() }));
+    assert.equal(r.status, 200);
+    assert.equal(seen.kind, "redeem");
+    assert.equal(seen.approval_id, 44);
+    const [payload] = sent("purchaseNewOrder");
+    assert.equal(payload.data.orders[0].mem_details.euin, "E654321");
+    assert.equal(payload.data.orders[0].mem_details.euin_flag, false);
+  });
+
+  it("an investor's own redemption still never asks the gate", async () => {
+    const r = await post("/purchaseNewOrder", order({ type: "r", scheme: "007G", amount: 2000, folio: "F1" }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(postsTo("/order-approvals/check"), []);
+  });
+
+  it("a SWP naming its approval is spent under kind swp", async () => {
+    orderList = [{ scheme: "007G", scheme_isin: "INF879O01027", folio_num: "F1", trxn_type: "P", units: 300, amount: 21000, status: "ALLOTTED" }];
+    let seen = null;
+    approvalDecision = (body) => ((seen = body), { status: true, decision: "allow" });
+    const r = await post("/xspRegister", { data: { sxp_type: "swp", scheme: "007G", folio: "F1", amount: 1000, freq: "m", txn_date: 10, start_date: "2026-11-10", end_date: "2027-11-10", acknowledged: rmAcks(), approval_id: 45 } });
+    assert.equal(r.status, 200);
+    assert.equal(seen.kind, "swp");
+    assert.equal(seen.approval_id, 45);
+  });
+
+  it("a named approval fails closed when Laravel cannot record it spent; an unnamed order does not", async () => {
+    approvalDecision = () => null; // Laravel answers 500
+    const held = await post("/purchaseNewOrder", order({ type: "p", scheme: "007G", amount: 6000 }, { approval_id: 46 }));
+    assert.equal(held.status, 403);
+    assert.equal(held.body.code, "ORDER_APPROVAL_UNAVAILABLE");
+    assert.deepEqual(sent("purchaseNewOrder"), []);
+    const own = await post("/purchaseNewOrder", order({ type: "p", scheme: "007G", amount: 6000 }));
+    assert.equal(own.status, 200, "threshold off: an outage must not stop ordinary orders");
+  });
+});
+
+describe("Roadmap 3.1 / QA B2 — the scheduled poll", () => {
+  const poll = (body, secret = "qa-order-sync-secret") =>
+    fetch(`${base}/orders/poll`, { method: "POST", headers: { "Content-Type": "application/json", "X-Order-Sync-Secret": secret }, body: JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+
+  it("answers with what BSE settled, per UCC, and nothing for what has not moved", async () => {
+    orderList = [
+      { id: 900, status: "ALLOTTED", scheme: "007G", units: 10, nav: 88.25, folio_num: "F9" },
+      { id: 901, status: "PENDING", scheme: "007G" },
+    ];
+    const r = await poll({ items: [{ ucc: UCC, orders: [{ id: 900, status: "pending" }, { id: 901, status: "pending" }] }] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.data.updates, [{ ucc: UCC, updates: [{ bse_order_id: 900, state: "completed", bse_status: "ALLOTTED", remarks: "", allotted_units: 10, allotment_nav: 88.25, folio: "F9" }] }]);
+    assert.deepEqual(sent("getAllOrders").map((p) => p.data.filter_param.ucc), [[UCC], [UCC]]);
+  });
+
+  it("is a service call: a wrong secret is refused before BSE", async () => {
+    const r = await poll({ items: [{ ucc: UCC, orders: [{ id: 900, status: "pending" }] }] }, "nope");
+    assert.equal(r.status, 403);
+    assert.deepEqual(sent("getAllOrders"), []);
   });
 });

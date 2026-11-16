@@ -1318,8 +1318,12 @@ class StarMFController {
     // A SWP only sells, so it is never held: an exit must work on the worst day.
     const gate = await this.gateOrder(req, target, {
       suitability: !sells,
+      // Roadmap 3.3 — a SWP is never held, except one an RM started: that names the client-
+      // authorised approval it spends.
       approval: sells
-        ? null
+        ? (input.approval_id
+          ? { kind: "swp", scheme_code: String(scheme), scheme_name: "", amount: Number(input.amount) || 0, approval_id: input.approval_id }
+          : null)
         : {
             kind: type,
             scheme_code: String(type === "stp" ? input.dest_scheme : scheme),
@@ -1733,6 +1737,18 @@ class StarMFController {
         return res.status(403).json({ status: "error", message: verdict.reason });
       }
     }
+    // Roadmap 3.3 / QA A9 — a redemption an RM started for this client, now authorised by the
+    // client's 2FA. It takes the gate a SWP takes (disclaimers, and the consent trail with the
+    // RM's EUIN) and spends the named approval here, so it is placed once. The investor's own
+    // redemption names no approval and still skips the gate, as above.
+    const redeemApproval = orderType === "r" ? req.body?.data?.approval_id : null;
+    if (redeemApproval) {
+      const gate = await this.gateOrder(req, null, {
+        suitability: false,
+        approval: { kind: "redeem", scheme_code: String(parsed.order.scheme || ""), scheme_name: "", amount: Number(parsed.order.amount) || 0, approval_id: redeemApproval },
+      });
+      if (gate) return res.status(gate.httpStatus || 403).json(gate);
+    }
     const mobile = normalizeMobile(parsed.order.mobnum) || investorMobile(req.investor);
     if (!mobile) return res.status(400).json({ status: "error", message: "A valid investor mobile number is required." });
     const dp = parsed.order.depository_acct?.dp_id ? parsed.order.depository_acct : await this.lookupDepository(ucc);
@@ -1991,6 +2007,85 @@ class StarMFController {
    * shape that is known to work and merges the two. If the closed leg fails, the open one
    * still answers and the page shows what it can rather than erroring out.
    */
+  /**
+   * Every order BSE holds for this UCC, open and closed legs merged, in one shape. Shared by
+   * the investor's order history and the scheduled poll (roadmap 3.1).
+   */
+  async bseOrderList(ucc) {
+    const fetchSide = async (openClose) => {
+      const reqObj = {
+        data: {
+          fields: ["ALL"],
+          start: 0,
+          length: 100,
+          filter_param: { ucc: [ucc], member_code: this.memberCode, open_close: openClose },
+        },
+      };
+      const result = await new Promise((resolve) => {
+        this.handleTrxnRequest("getAllOrders", reqObj, {
+          json: (data) => resolve(data),
+          status: (code) => ({ json: (data) => resolve({ ...data, _status: code }) }),
+        });
+      });
+      if (result?._status) {
+        console.warn("[orders] BSE order_list failed", { ucc, open_close: openClose, status: result._status });
+        return [];
+      }
+      return result?.data?.lists || result?.data?.items || result?.items || [];
+    };
+
+    const [open, closed] = await Promise.all([fetchSide("o"), fetchSide("c")]);
+
+    // The same order can surface on both legs while it is settling; the id is BSE's,
+    // so dedupe on it and fall back to a composite key when a row carries none.
+    const seen = new Set();
+    const merged = [...open, ...closed].filter((o) => {
+      const key = String(o?.id ?? o?.order_id ?? `${o?.scheme}|${o?.order_date}|${o?.amount}`);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    // BSE spells the same field several ways across endpoints, so read every alias the
+    // rest of this controller already knows about rather than guessing one.
+    return merged.map((o) => ({
+      id: o.id ?? o.order_id ?? null,
+      date: o.order_date || o.trxn_date || o.created_at || null,
+      scheme_name: o.src_scheme_name || o.scheme_name || o.scheme || "",
+      scheme_bse_code: o.scheme || o.scheme_code || "",
+      type: o.trxn_type || o.order_type || o.transaction_type || "",
+      amount: Number(o.amount || 0),
+      units: Number(o.units || 0),
+      nav: Number(o.nav || 0),
+      folio: o.folio_num || o.folio || "",
+      isin: o.scheme_isin || o.isin || "",
+      status: o.status || "",
+      remarks: o.remarks || o.message || "",
+    }));
+  }
+
+  /**
+   * Roadmap 3.1 / QA B2 — Laravel's scheduled poll (orders:poll). For each UCC it sends the
+   * orders it still holds as unsettled; we read BSE's list for that UCC and answer with the
+   * updates Laravel should record, computed exactly as orderHistory computes them.
+   * ponytail: one UCC at a time, so a batch of 50 is at most 100 order_list calls in sequence.
+   */
+  pollOrderStatus = async (req, res) => {
+    const items = req.body?.items;
+    if (!Array.isArray(items) || items.length > 50) {
+      return res.status(422).json({ status: "error", message: "items must be an array of at most 50 UCCs." });
+    }
+    const updates = [];
+    for (const item of items) {
+      const ucc = String(item?.ucc || "").trim();
+      const stored = Array.isArray(item?.orders) ? item.orders : [];
+      if (!ucc || !stored.length) continue;
+      const changes = statusChanges(stored, await this.bseOrderList(ucc));
+      if (changes.length) updates.push({ ucc, updates: changes });
+    }
+    return res.json({ status: "success", data: { updates } });
+  };
+
   orderHistory = async (req, res) => {
     try {
       // The caller's own UCC only. A body-supplied one was the fallback for an investor with
@@ -2000,56 +2095,7 @@ class StarMFController {
         return res.status(400).json({ status: "error", message: "ucc is required" });
       }
 
-      const fetchSide = async (openClose) => {
-        const reqObj = {
-          data: {
-            fields: ["ALL"],
-            start: 0,
-            length: 100,
-            filter_param: { ucc: [ucc], member_code: this.memberCode, open_close: openClose },
-          },
-        };
-        const result = await new Promise((resolve) => {
-          this.handleTrxnRequest("getAllOrders", reqObj, {
-            json: (data) => resolve(data),
-            status: (code) => ({ json: (data) => resolve({ ...data, _status: code }) }),
-          });
-        });
-        if (result?._status) {
-          console.warn("[orders] BSE order_list failed", { ucc, open_close: openClose, status: result._status });
-          return [];
-        }
-        return result?.data?.lists || result?.data?.items || result?.items || [];
-      };
-
-      const [open, closed] = await Promise.all([fetchSide("o"), fetchSide("c")]);
-
-      // The same order can surface on both legs while it is settling; the id is BSE's,
-      // so dedupe on it and fall back to a composite key when a row carries none.
-      const seen = new Set();
-      const merged = [...open, ...closed].filter((o) => {
-        const key = String(o?.id ?? o?.order_id ?? `${o?.scheme}|${o?.order_date}|${o?.amount}`);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-
-      // BSE spells the same field several ways across endpoints, so read every alias the
-      // rest of this controller already knows about rather than guessing one.
-      const orders = merged.map((o) => ({
-        id: o.id ?? o.order_id ?? null,
-        date: o.order_date || o.trxn_date || o.created_at || null,
-        scheme_name: o.src_scheme_name || o.scheme_name || o.scheme || "",
-        scheme_bse_code: o.scheme || o.scheme_code || "",
-        type: o.trxn_type || o.order_type || o.transaction_type || "",
-        amount: Number(o.amount || 0),
-        units: Number(o.units || 0),
-        nav: Number(o.nav || 0),
-        folio: o.folio_num || o.folio || "",
-        isin: o.scheme_isin || o.isin || "",
-        status: o.status || "",
-        remarks: o.remarks || o.message || "",
-      }));
+      const orders = await this.bseOrderList(ucc);
 
       // QA 3.4 — "nothing gets updated in /user/mutual_fund/orders, only in /user/order".
       //

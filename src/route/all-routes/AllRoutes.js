@@ -1,5 +1,5 @@
 const StarMFController = require("../../controllers/StarMFController");
-const { requireInvestor, requireMatchingUcc, requireLiveBse } = require("../../middleware/requireInvestor");
+const { requireInvestor, requireMatchingUcc, requireLiveBse, requireService } = require("../../middleware/requireInvestor");
 const router = require("express").Router();
 // Stateless public calculation; no investor book or credentials are exposed.
 router.post('/allocation-review', async (req, res, next) => {
@@ -17,7 +17,7 @@ router.post('/allocation-review', async (req, res, next) => {
 
 const auth = [requireInvestor, requireMatchingUcc];
 const exchangeActions = new Set([
-  "/v2/add_ucc", "/xspRegister", "/pauseXsp", "/cancelXsp", "/topupXsp", "/resumeXsp", "/modifyXsp",
+  "/v2/add_ucc", "/internal/add_ucc", "/xspRegister", "/pauseXsp", "/cancelXsp", "/topupXsp", "/resumeXsp", "/modifyXsp",
   "/purchaseNewOrder", "/updatePurchaseOrder", "/cancelPurchaseOrder", "/basketCheckout",
   "/get-payment-link", "/sendPaymentInfo", "/uploadMis",
   "/nftBankAccountChange", "/nftNomineeChange", "/nftContactChange",
@@ -39,6 +39,9 @@ router.post('/nav-quotes', async (req, res, next) => {
 
 // UCC
 router.post("/v2/add_ucc", requireInvestor, StarMFController.addUcc);
+// Roadmap 3.4 / QA B20 — the same registration, started by an admin onboarding a client from the
+// admin panel (no investor session exists yet). Same live-BSE guard as the investor path.
+router.post("/internal/add_ucc", requireService, StarMFController.addUcc);
 // getAllUcc, getparticularucc, create*/update*/deactivateUcc and getAllOrders are gone: no
 // screen called them, and any logged-in investor could use them to list every investor's
 // UCC record, read another's, or send the member's demo templates (deactivate included) to BSE.
@@ -73,6 +76,8 @@ router.post("/getOrder", ...auth, StarMFController.getOrder);
 router.post("/getClientPortfolio", requireInvestor, StarMFController.getClientPortfolio);
 // Same BSE endpoint as getClientPortfolio, opposite intent: every order, every status.
 router.post("/orderHistory", requireInvestor, StarMFController.orderHistory);
+// Roadmap 3.1 — Laravel's scheduled poll; server to server, no investor session.
+router.post("/orders/poll", requireService, StarMFController.pollOrderStatus);
 // Audit #62 — volatility, Sharpe, drawdown, VaR and beta for the investor's whole portfolio.
 router.post("/portfolio-metrics", requireInvestor, require("../../mf/portfolioMetrics").portfolioMetricsHandler);
 router.post("/cancelPurchaseOrder", ...auth, StarMFController.cancelPurchaseOrder);

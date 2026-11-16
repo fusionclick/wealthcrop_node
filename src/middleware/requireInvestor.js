@@ -9,7 +9,7 @@ function requireLiveBse(req, res, next) {
   if (isBseDemo(configData.baseUrl)) {
     return res.status(503).json({ status: "error", code: "BSE_LIVE_UNAVAILABLE", message: "Live BSE access is not configured. No exchange action was submitted." });
   }
-  if (req.path === "/v2/add_ucc") {
+  if (req.path.endsWith("add_ucc")) {
     // The current template invents FATCA/occupation declarations that this form never captures.
     return res.status(503).json({ status: "error", code: "LIVE_ONBOARDING_UNAVAILABLE", message: "Live onboarding requires verified investor declarations before submission." });
   }
@@ -60,4 +60,20 @@ function requireMatchingUcc(req, res, next) {
   return next();
 }
 
-module.exports = { requireInvestor, requireMatchingUcc, requireLiveBse };
+/**
+ * Roadmap 3.1 / 3.4 — Laravel calling Node with no investor behind the request (the scheduled
+ * order poll, admin onboarding). The same shared secret Node already sends Laravel with order
+ * updates (ORDER_SYNC_SECRET). Fails closed: unset means no service call is accepted.
+ */
+function requireService(req, res, next) {
+  const secret = String(process.env.ORDER_SYNC_SECRET || "");
+  if (!secret) return res.status(503).json({ status: "error", message: "Service calls are not configured." });
+  const given = Buffer.from(String(req.headers["x-order-sync-secret"] || ""));
+  const want = Buffer.from(secret);
+  if (given.length !== want.length || !require("crypto").timingSafeEqual(given, want)) {
+    return res.status(403).json({ status: "error", message: "Forbidden" });
+  }
+  return next();
+}
+
+module.exports = { requireInvestor, requireMatchingUcc, requireLiveBse, requireService };

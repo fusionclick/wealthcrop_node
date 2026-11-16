@@ -129,7 +129,9 @@ async function checkApproval(req, intent) {
     // asks, failing closed unconditionally would turn a Laravel blip into a full trading
     // outage — availability for the ordinary path is exactly what the old short-circuit was
     // protecting, and that part of it was right.
-    if (!mustApprove) return null;
+    // Roadmap 3.3 — an order that names its approval (an RM-started order the client authorised,
+    // or an admin-approved one) must be recorded as spent, or it could be placed twice.
+    if (!mustApprove && !intent?.approval_id) return null;
     return {
       status: "error",
       code: "ORDER_APPROVAL_UNAVAILABLE",
