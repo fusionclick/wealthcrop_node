@@ -115,6 +115,37 @@ function statusChanges(stored = [], live = []) {
   return out;
 }
 
+// BSE sends dd-mm-yyyy on some endpoints and an ISO date on others; compare as yyyy-mm-dd.
+const ymd = (v) => {
+  const s = String(v || "");
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})/.exec(s);
+  return dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : "";
+};
+
+/**
+ * QA I52 — one page of an already merged, sorted history, filtered by state (pending /
+ * completed / rejected / cancelled, the orderState model), date range and scheme name.
+ * `total` is the filtered count before the page is cut, so the page count is honest.
+ * ponytail: BSE's two legs and Laravel's rows are merged in memory first, so each page still
+ * reads the whole list upstream; only the response is paged.
+ */
+function pageOrders(orders, { status, from, to, q, start, length } = {}) {
+  const needle = String(q || "").trim().toLowerCase();
+  const rows = orders.filter((o) => {
+    if (status && (orderState(o.status) || "pending") !== status) return false;
+    const day = ymd(o.date);
+    if (from && !(day && day >= from)) return false;
+    if (to && !(day && day <= to)) return false;
+    return !needle || `${o.scheme_name} ${o.isin}`.toLowerCase().includes(needle);
+  });
+  const size = Math.min(100, Math.max(1, Math.floor(Number(length)) || 20));
+  const offset = Math.max(0, Math.floor(Number(start)) || 0);
+  const page = rows.slice(offset, offset + size);
+  return { orders: page, count: page.length, total: rows.length };
+}
+
 const laravel = (path) => String(configData.investorUrl || "").replace(/\/investor-data\/?$/, path);
 const headersOf = (req) => ({
   authorization: req.headers?.authorization,
@@ -156,4 +187,4 @@ async function recordOrder(req, row) {
   }
 }
 
-module.exports = { storedOrders, orderKey, normaliseType, orderState, statusChanges, reportStatusChanges, recordOrder };
+module.exports = { storedOrders, orderKey, normaliseType, orderState, statusChanges, reportStatusChanges, recordOrder, pageOrders };

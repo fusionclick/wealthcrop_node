@@ -138,6 +138,38 @@ describe("orderHistory", () => {
     assert.equal(o.units, 12.5);
   });
 
+  it("QA I52 — pages and filters server-side when asked, with an honest filtered total", async () => {
+    // 120 orders: every third REJECTED, dates walking back a day at a time from 2026-09-30,
+    // in both of BSE's date shapes.
+    const rows = Array.from({ length: 120 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 8, 30 - i));
+      const [y, m, day] = d.toISOString().slice(0, 10).split("-");
+      return order(i + 1, i % 2 ? `${day}-${m}-${y}` : `${y}-${m}-${day}`, {
+        status: i % 3 ? "ALLOTTED" : "REJECTED",
+        src_scheme_name: i % 4 ? "HDFC Flexi Cap" : "Axis Bluechip",
+      });
+    });
+    stubBse({ o: rows, c: [] });
+
+    const page = async (body) => (await run({ ucc: "USRWC003", body })).body.data;
+
+    const first = await page({ length: 20, start: 0 });
+    assert.equal(first.total, 120);
+    assert.equal(first.orders.length, 20);
+    assert.equal((await page({ length: 20, start: 100 })).orders.length, 20, "the last page is reachable");
+
+    const rejected = await page({ length: 20, status: "rejected" });
+    assert.equal(rejected.total, 40);
+    assert.ok(rejected.orders.every((o) => o.status === "REJECTED"));
+
+    // 2026-09-01..2026-09-10 is ten days, half of them dd-mm-yyyy — both shapes must count.
+    assert.equal((await page({ length: 20, from: "2026-09-01", to: "2026-09-10" })).total, 10);
+    assert.equal((await page({ length: 20, q: "axis" })).total, 30, "search is case-insensitive on the scheme");
+
+    // Without `length` the whole list comes back, as holdings / XIRR / reports expect.
+    assert.equal((await page({})).count, 120);
+  });
+
   it("refuses without a UCC instead of asking BSE for the whole member book", async () => {
     stubBse({ o: [], c: [] });
     const res = await run({ body: {} });

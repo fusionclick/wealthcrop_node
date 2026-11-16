@@ -11,9 +11,9 @@
  * The statistics are scheme.js's own functions, imported — not a second copy that could
  * drift from the fund page.
  */
-const { ratiosFromSeries, alphaBeta, fundProfile } = require("./scheme");
+const { ratiosFromSeries, fundProfile } = require("./scheme");
 const { loadFundNav } = require("./mfapi");
-const { benchmarkSeries } = require("./benchmark");
+const { benchmarkSeries, benchmarkFor } = require("./benchmark");
 const { getHoldings } = require("./holdings");
 
 const DAY = 86400;
@@ -78,7 +78,83 @@ function sectorAllocation(legs = []) {
 }
 
 /**
- * @param {Array<{isin?:string, scheme_code?:string, name?:string, units:number}>} holdings
+ * I48 — index levels blended at fixed weights, rebalanced daily, so the blend keeps the
+ * weights it was given instead of drifting towards whichever index ran up. Starts when every
+ * index has a close; each index's last close is carried across its own holidays.
+ *
+ * @param {Array<{weight:number, series:Array<{timestamp:number, nav:number}>}>} parts weights sum to 1
+ * @returns {Array<{timestamp:number, nav:number}>} starts at 100
+ */
+function blendSeries(parts = []) {
+  const sorted = parts.map((p) => [...p.series].sort((a, b) => a.timestamp - b.timestamp));
+  if (!sorted.length || sorted.some((s) => !s.length)) return [];
+  const start = Math.max(...sorted.map((s) => s[0].timestamp));
+  const dates = [...new Set(sorted.flatMap((s) => s.filter((p) => p.timestamp >= start).map((p) => dayOf(p.timestamp))))].sort();
+
+  const cursors = sorted.map(() => 0);
+  const last = sorted.map(() => null);
+  let prev = null;
+  let level = 100;
+  const out = [];
+  for (const date of dates) {
+    sorted.forEach((s, i) => {
+      while (cursors[i] < s.length && dayOf(s[cursors[i]].timestamp) <= date) last[i] = s[cursors[i]++].nav;
+    });
+    if (prev) level *= parts.reduce((a, p, i) => a + p.weight * (last[i] / prev[i]), 0);
+    prev = [...last];
+    out.push({ timestamp: Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000), nav: parseFloat(level.toFixed(4)) });
+  }
+  return out;
+}
+
+/**
+ * I48 — the portfolio's own benchmark: each fund's benchmark (benchmarkFor, the same pick the
+ * fund page makes), weighted by what is held in that fund today. Change the mix and the
+ * composite changes with it.
+ *
+ * A fund with no index series (debt, hybrid, gold, international — see benchmark.js) is left
+ * out and the rest re-weighted; it is named in `uncovered` and `coveragePct` says how much of
+ * the value the composite stands for. null when no fund has a series: the caller falls back.
+ */
+async function compositeBenchmark(legs = [], bench = benchmarkSeries) {
+  const total = legs.reduce((a, l) => a + l.value, 0);
+  const groups = new Map();
+  const uncovered = [];
+  for (const l of legs) {
+    const { name } = benchmarkFor({ name: l.name, category: l.category });
+    if (!name) uncovered.push(l.name);
+    else {
+      const g = groups.get(name) || { value: 0, funds: [] };
+      g.value += l.value;
+      g.funds.push(l.name);
+      groups.set(name, g);
+    }
+  }
+
+  const found = await Promise.all([...groups.keys()].map((name) => Promise.resolve(bench(name)).catch(() => null)));
+  const parts = [];
+  [...groups.entries()].forEach(([name, g], i) => {
+    if (found[i]?.series?.length) parts.push({ benchmark: found[i].label || name, ...g, series: found[i].series });
+    else uncovered.push(...g.funds);
+  });
+  const covered = parts.reduce((a, p) => a + p.value, 0);
+  if (!covered || !total) return null;
+
+  parts.forEach((p) => (p.weight = p.value / covered));
+  const series = blendSeries(parts);
+  if (!series.length) return null;
+  const r2 = (v) => parseFloat(v.toFixed(2));
+  return {
+    components: parts.map((p) => ({ benchmark: p.benchmark, weight: r2(p.weight * 100), funds: p.funds })).sort((a, b) => b.weight - a.weight),
+    coveragePct: r2((covered / total) * 100),
+    uncovered,
+    isPriceIndex: true,
+    series,
+  };
+}
+
+/**
+ * @param {Array<{isin?:string, scheme_code?:string, name?:string, category?:string, units:number}>} holdings
  * @param {object} deps injectable for tests: load(isin, name), bench(name), disclosure(isin, code)
  */
 async function portfolioMetrics(holdings = [], { load = loadFundNav, bench = benchmarkSeries, disclosure = getHoldings } = {}) {
@@ -111,13 +187,20 @@ async function portfolioMetrics(holdings = [], { load = loadFundNav, bench = ben
     } catch {
       sectors = [];
     }
-    legs.push({ name, units, series, value: units * series[series.length - 1].nav, sectors });
+    legs.push({ name, category: h.category || "", units, series, value: units * series[series.length - 1].nav, sectors });
+  }
+
+  let composite = null;
+  try {
+    composite = await compositeBenchmark(legs, bench);
+  } catch {
+    composite = null;
   }
 
   const series = portfolioSeries(legs);
   const ratios = series.length > 21 ? ratiosFromSeries(series) : {};
   if (!ratios.window) {
-    return { metrics: null, skipped, sectors: sectorAllocation(legs), reason: legs.length ? "Not enough shared NAV history yet" : "No fund could be priced" };
+    return { metrics: null, skipped, sectors: sectorAllocation(legs), composite, reason: legs.length ? "Not enough shared NAV history yet" : "No fund could be priced" };
   }
 
   // Annualised return over the same window the ratios were measured on.
@@ -128,31 +211,13 @@ async function portfolioMetrics(holdings = [], { load = loadFundNav, bench = ben
   const r2 = (v) => parseFloat(v.toFixed(2));
   const annualisedReturn = years >= 0.5 && first.nav > 0 ? r2((Math.pow(lastPoint.nav / first.nav, 1 / years) - 1) * 100) : null;
 
-  // Beta against the Nifty 50 for the whole portfolio — the market the brief measures it by,
-  // not each fund's own benchmark. A price index, said so on the screen.
-  let risk = null;
-  try {
-    const b = await bench("Nifty 50");
-    const ab = b ? alphaBeta(series, b.series) : null;
-    if (ab) risk = { beta: ab.beta, alpha: ab.alpha, benchmarkReturn: ab.benchmarkReturn, benchmark: b.label, benchmarkIsPriceIndex: !!b.isPriceIndex };
-  } catch {
-    risk = null;
-  }
-
+  // I23 (client decision) — no Sharpe, Sortino, volatility, VaR, alpha or beta on the investor
+  // UI, so this investor-only endpoint no longer sends them. The beta against the Nifty 50 went
+  // with them; the portfolio's benchmark is now `composite` (I48).
   return {
     metrics: {
       annualisedReturn,
-      volatility: ratios.volatility,
-      sharpe: ratios.sharpe,
-      sortino: ratios.sortino,
       maxDrawdown: ratios.maxDrawdown,
-      var95: ratios.var95,
-      riskFreeRate: ratios.riskFreeRate,
-      beta: risk?.beta ?? null,
-      alpha: risk?.alpha ?? null,
-      benchmark: risk?.benchmark ?? "Nifty 50",
-      benchmarkReturn: risk?.benchmarkReturn ?? null,
-      benchmarkIsPriceIndex: risk?.benchmarkIsPriceIndex ?? true,
       from: dayOf(first.timestamp),
       to: dayOf(lastPoint.timestamp),
       tradingDays: ratios.window,
@@ -160,6 +225,7 @@ async function portfolioMetrics(holdings = [], { load = loadFundNav, bench = ben
     },
     skipped,
     sectors: sectorAllocation(legs),
+    composite,
   };
 }
 
@@ -174,4 +240,4 @@ async function portfolioMetricsHandler(req, res) {
   }
 }
 
-module.exports = { portfolioSeries, sectorAllocation, portfolioMetrics, portfolioMetricsHandler };
+module.exports = { portfolioSeries, sectorAllocation, blendSeries, compositeBenchmark, portfolioMetrics, portfolioMetricsHandler };

@@ -7,7 +7,7 @@ const { isBseDemo } = require("../config");
 function requireLiveBse(req, res, next) {
   if (process.env.NODE_ENV !== "production") return next();
   if (isBseDemo(configData.baseUrl)) {
-    return res.status(503).json({ status: "error", code: "BSE_LIVE_UNAVAILABLE", message: "Live BSE access is not configured. No exchange action was submitted." });
+    return res.status(503).json({ status: "error", code: "BSE_LIVE_UNAVAILABLE", message: "Live exchange access is not configured. No exchange action was submitted." });
   }
   if (req.path.endsWith("add_ucc")) {
     // The current template invents FATCA/occupation declarations that this form never captures.

@@ -364,7 +364,7 @@ describe("bse error message", () => {
     assert.equal(bseMessage({ response: { data: { message: "UCC not registered" } }, message: "Request failed with status code 500" }), "UCC not registered");
     assert.equal(bseMessage({ response: { data: { errors: [{ message: "scheme not allowed" }] } } }), "scheme not allowed");
     assert.equal(bseMessage({ message: "socket hang up" }), "socket hang up");
-    assert.equal(bseMessage({}), "BSE request failed");
+    assert.equal(bseMessage({}), "Request to the exchange failed");
   });
 });
 
@@ -382,7 +382,7 @@ describe("bse failure detection", () => {
       "scheme not allowed for this member",
       "per-order rejection inside a 200 body"
     );
-    assert.equal(bseFailure({ status: "error" }), "BSE rejected the request");
+    assert.equal(bseFailure({ status: "error" }), "The exchange rejected the request");
   });
 });
 

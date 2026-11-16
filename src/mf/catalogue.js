@@ -584,7 +584,23 @@ function categoryRanking(scheme = {}, list = master.list) {
   if (rank.inception != null) rank.ALL = rank.inception;
   if (out.inception != null) out.ALL = out.inception;
 
-  return { categoryAvg, rank, peers: peers.length, rankedOf: out, categoryLabel: label };
+  // QA I64 — the fund page's Peer Comparison: the category's three best 3Y performers, off the
+  // same index rows as the rank. A Direct plan is never offered by a distributor, so it is
+  // never put forward as a peer; IDCW options are dropped so one fund cannot fill every slot.
+  const topPeers = peers
+    .filter((f) => f !== self && f.plan !== "Direct" && !/^IDCW/.test(f.payout || "") && Number.isFinite(f.returns?.["3Y"]))
+    .sort((a, b) => b.returns["3Y"] - a.returns["3Y"])
+    .slice(0, 3)
+    .map((f) => ({
+      name: f.name,
+      scheme_isin: f.scheme_isin,
+      scheme_bse_code: f.scheme_bse_code,
+      returns: { "1Y": f.returns["1Y"] ?? null, "3Y": f.returns["3Y"], "5Y": f.returns["5Y"] ?? null },
+      expense: f.expense ?? null,
+      aum: f.aum ?? null,
+    }));
+
+  return { categoryAvg, rank, peers: peers.length, rankedOf: out, categoryLabel: label, topPeers };
 }
 
 module.exports = { getCatalogue, query, facetsOf, warmCatalogue, schemeCategories, categoryRanking, AMFI_FALLBACK };

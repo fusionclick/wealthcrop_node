@@ -533,7 +533,7 @@ describe("kyc bse-status end to end", () => {
     const r = await post("/kyc/bse-status", { ucc: UCC });
     assert.equal(r.status, 502);
     assert.equal(r.body.status, "error");
-    assert.match(r.body.message, /Could not read this UCC from BSE/, "a down BSE and an unknown UCC are the same null — do not claim which");
+    assert.match(r.body.message, /Could not read this UCC from the exchange/, "a down BSE and an unknown UCC are the same null — do not claim which");
   });
 
   it("refuses another investor's UCC before asking BSE", async () => {

@@ -49,7 +49,7 @@ function mapBseError(msg = {}) {
 
   // BSE's own sentence beats a code; our copy beats a blank.
   const message =
-    known?.message || explanation || `${msg.field || "A field"} was rejected by BSE`;
+    known?.message || explanation || `${msg.field || "A field"} was rejected by the exchange`;
 
   const fix =
     known?.fix ||

@@ -96,3 +96,16 @@ test("every rank reports the count it was drawn from, not the category size", ()
     assert.ok(r.rankedOf[k] <= r.peers, `rank ${k} claims more funds than the category holds`);
   }
 });
+
+test("QA I64: top peers are the category's best 3Y Regular growth plans, never the scheme itself", () => {
+  const index = [
+    ...INDEX,
+    { ...fund("DIR", "Equity • Flexi Cap Fund", { "1Y": 50, "3Y": 50 }), plan: "Direct" },
+    { ...fund("IDCW", "Equity • Flexi Cap Fund", { "1Y": 40, "3Y": 40 }), payout: "IDCW Payout" },
+  ];
+  const r = categoryRanking(index[0], index);
+  // ME (3Y 30) is the best in its category, so it must be skipped, not listed as its own peer.
+  assert.deepStrictEqual(r.topPeers.map((p) => p.scheme_bse_code), ["B", "A", "C"]);
+  assert.deepStrictEqual(r.topPeers[0].returns, { "1Y": 20, "3Y": 20, "5Y": null });
+  assert.strictEqual(categoryRanking(INDEX[6], INDEX).topPeers, undefined, "a thin category names no peers");
+});

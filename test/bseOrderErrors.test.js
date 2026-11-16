@@ -19,12 +19,12 @@ describe("BSE order rejections", () => {
 
   it("the same code on another field still says something sane", () => {
     const msg = bseMessages({ messages: [{ errcode: "id_not_exist", field: "order.scheme" }] });
-    assert.match(msg, /scheme is not recognised by BSE/);
+    assert.match(msg, /scheme is not recognised by the exchange/);
   });
 
   it("existing mappings are untouched", () => {
     assert.match(bseMessages({ messages: [{ errcode: "required", field: "x.folio" }] }), /folio is required/);
-    assert.match(bseMessages({ messages: [{ errcode: "record_not_found", field: "a.b" }] }), /was not found on BSE/);
+    assert.match(bseMessages({ messages: [{ errcode: "record_not_found", field: "a.b" }] }), /was not found on the exchange/);
     assert.match(bseMessages({ messages: [{ field: "q.phys_ucc", errcode: "not_allowed" }] }), /held physically/);
     // BSE's own sentence still wins over any table.
     assert.equal(bseMessages({ messages: [{ message: "Straight from BSE" }] }), "Straight from BSE");

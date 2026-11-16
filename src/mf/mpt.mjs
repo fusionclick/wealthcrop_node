@@ -292,9 +292,9 @@ export function mptRationale(result, glideAlloc) {
     .filter(([, d]) => Math.abs(d) >= 1)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
 
-  const lines = [
-    `Expected return ${(result.ret * 100).toFixed(1)}% a year with about ${(result.vol * 100).toFixed(1)}% volatility — a risk-adjusted return (Sharpe) of ${result.sharpe.toFixed(2)}.`,
-  ];
+  // I23 (client decision) — the optimiser still runs, but its volatility and Sharpe figures
+  // are not shown to investors; these lines are saved with a plan and shown on the Advisor.
+  const lines = [`Expected return ${(result.ret * 100).toFixed(1)}% a year.`];
 
   if (!moved.length) {
     lines.push(
@@ -318,11 +318,9 @@ export function mptRationale(result, glideAlloc) {
   }
 
   lines.push(
-    `Return and volatility come from stated long-run assumptions (equity ${(DEFAULT_ASSUMPTIONS.mu.equity * 100).toFixed(0)}% at ${(
-      DEFAULT_ASSUMPTIONS.sigma.equity * 100
-    ).toFixed(0)}% volatility, debt ${(DEFAULT_ASSUMPTIONS.mu.debt * 100).toFixed(0)}% at ${(DEFAULT_ASSUMPTIONS.sigma.debt * 100).toFixed(
-      0
-    )}%), not from a forecast. Actual results will differ.`
+    `Expected returns come from stated long-run assumptions (equity ${(DEFAULT_ASSUMPTIONS.mu.equity * 100).toFixed(0)}%, debt ${(
+      DEFAULT_ASSUMPTIONS.mu.debt * 100
+    ).toFixed(0)}% a year), not from a forecast. Actual results will differ.`
   );
 
   return lines;

@@ -49,7 +49,7 @@ const { getDistributor, cachedDistributor } = require("../mf/distributor");
 const { getRiskPolicy } = require("../mf/riskPolicy");
 const { checkApproval } = require("../mf/approval");
 const { getLimits, applyFloor } = require("../mf/platformLimits");
-const { storedOrders, orderKey, statusChanges, reportStatusChanges, recordOrder } = require("../mf/storedOrders");
+const { storedOrders, orderKey, statusChanges, reportStatusChanges, recordOrder, pageOrders } = require("../mf/storedOrders");
 const { getHoldings } = require("../mf/holdings");
 const { mapBseErrors } = require("../mf/bseFieldErrors");
 const orderRequestData = require("../requestData/orderRequestData");
@@ -74,16 +74,16 @@ const LOGIN_COOLDOWN_MS = Number(process.env.BSE_LOGIN_COOLDOWN_MS) || 30000;
 // errcode jaise ka waisa dikhana ("Scheme is record_not_found") user ko kuch nahi batata.
 const BSE_ERRCODES = {
   // Har field scheme nahi hoti — get_2fa_link par bhi yehi errcode aata hai.
-  record_not_found: "was not found on BSE",
+  record_not_found: "was not found on the exchange",
   required: "is required",
   invalid: "is invalid",
   not_allowed: "is not allowed",
-  id_not_exist: "is not recognised by BSE",
+  id_not_exist: "is not recognised by the exchange",
 };
 // Kuch field aise hain jinka errcode bhi kuch nahi batata — inka poora jumla likha hai.
 const BSE_FIELDS = {
   phys_ucc:
-    "This scheme can only be held physically, but your BSE account is registered for demat only. Ask support to register it for both.",
+    "This scheme can only be held physically, but your account is registered for demat only. Ask support to register it for both.",
 };
 /**
  * field + errcode together, where the code alone is misleading.
@@ -96,7 +96,7 @@ const BSE_FIELDS = {
  */
 const BSE_FIELD_CODES = {
   "ucc:id_not_exist":
-    "Your BSE account is not approved for transactions yet. BSE has registered your UCC but has not activated it, so orders cannot be placed until it does.",
+    "Your account is not approved for transactions yet. The exchange has registered your UCC but has not activated it, so orders cannot be placed until it does.",
 };
 const bseMessages = (r) =>
   (Array.isArray(r?.messages) ? r.messages : [])
@@ -124,7 +124,7 @@ const bseFailure = (r) => {
   const bad = items.find((i) => /error|fail|reject/.test(String(i?.status ?? "").toLowerCase()));
   if (s !== "error" && s !== "failure" && s !== "failed" && !bad) return null;
   return String(
-    r?.message || bseMessages(r) || bad?.message || bad?.remarks || r?.data?.message || "BSE rejected the request"
+    r?.message || bseMessages(r) || bad?.message || bad?.remarks || r?.data?.message || "The exchange rejected the request"
   );
 };
 
@@ -135,7 +135,7 @@ const bseMessage = (error) => {
     // messages[] BSE ki asli shakl hai; iske bagair axios ka "Request failed with
     // status code 400" bacha reh jata hai, jo user ko kuch nahi batata.
     d?.message || bseMessages(d) || d?.data?.message || d?.errors?.[0]?.message ||
-    error?.message || error?.code || "BSE request failed"
+    error?.message || error?.code || "Request to the exchange failed"
   );
 };
 
@@ -623,9 +623,9 @@ class StarMFController {
           if (retryBseMessages.length > 0) {
             // Same mapper as the non-retry path below — this branch had its own slightly
             // different copy of the table, which is how the two drifted apart.
-            return res.status(400).json({ error: 'BSE validation failed', errors: mapBseErrors(retryBseMessages), raw: retryBseMessages });
+            return res.status(400).json({ error: 'Exchange validation failed', errors: mapBseErrors(retryBseMessages), raw: retryBseMessages });
           }
-          return res.status(500).json({ error: 'Failed to add UCC at BSE Demo after retry', details: retryError.response?.data || retryError.message });
+          return res.status(500).json({ error: 'Failed to register the UCC with the exchange after retry', details: retryError.response?.data || retryError.message });
         }
       }
       console.error("BSE ERROR DETAILS:", JSON.stringify(error.response?.data, null, 2));
@@ -635,10 +635,10 @@ class StarMFController {
       // back to BSE's own explanation in vals[0] rather than printing the raw code.
       const bseMessages = error.response?.data?.messages || [];
       if (bseMessages.length > 0) {
-        return res.status(400).json({ error: 'BSE validation failed', errors: mapBseErrors(bseMessages), raw: bseMessages });
+        return res.status(400).json({ error: 'Exchange validation failed', errors: mapBseErrors(bseMessages), raw: bseMessages });
       }
 
-      res.status(500).json({ error: 'Failed to add UCC at BSE Demo', details: error.response?.data || error.message });
+      res.status(500).json({ error: 'Failed to register the UCC with the exchange', details: error.response?.data || error.message });
     }
   };
 
@@ -657,12 +657,12 @@ class StarMFController {
    */
   async loginFunc() {
     if (!this.username || !this.password) {
-      return { status: "error", message: "BSE credentials not configured" };
+      return { status: "error", message: "Exchange credentials not configured" };
     }
     if (this.accessToken) return { status: "success", data: { access_token: this.accessToken } };
     if (this.loginInflight) return this.loginInflight;
     if (Date.now() < this.loginDownUntil) {
-      return { status: "error", message: this.loginDownMessage || "BSE login unavailable" };
+      return { status: "error", message: this.loginDownMessage || "Exchange login unavailable" };
     }
     this.loginInflight = this.bseLogin().finally(() => {
       this.loginInflight = null;
@@ -686,7 +686,7 @@ class StarMFController {
         data?.token ||
         null;
       if (!this.accessToken) {
-        return this.markLoginDown(data?.message || "BSE login returned no token", data);
+        return this.markLoginDown(data?.message || "Exchange login returned no token", data);
       }
       this.loginDownUntil = 0;
       return data.status ? data : { status: "success", data: { access_token: this.accessToken } };
@@ -695,7 +695,7 @@ class StarMFController {
         error.response?.data?.message ||
         error.message ||
         error.code ||
-        "BSE login failed";
+        "Exchange login failed";
       console.error("BSE login failed:", message);
       return this.markLoginDown(message, error.response?.data || null);
     }
@@ -921,7 +921,7 @@ class StarMFController {
     const sip = mine && (await this.loadOwnedSip(req, input.reg_no));
     if (!mine || !sip) return res.status(404).json({ status: "error", message: "No such mandate or SIP on this account." });
     const linked = await this.linkMandateToSip(req, mine, xspRegNo(sip));
-    if (!linked) return res.status(502).json({ status: "error", message: "BSE did not link the mandate to this SIP." });
+    if (!linked) return res.status(502).json({ status: "error", message: "The exchange did not link the mandate to this SIP." });
     return res.json({ status: "success", message: "Mandate linked to the SIP." });
   };
 
@@ -1898,7 +1898,7 @@ class StarMFController {
       const HELD = new Set(["ALLOTTED", "ACCEPTED", "PAID"]);
       const rows = result?.data?.lists ?? result?.data?.items ?? result?.items;
       if (result?._status >= 400 || result?.status === false || ["error", "failed", "failure"].includes(String(result?.status).toLowerCase()) || !Array.isArray(rows)) {
-        return res.status(502).json({ status: "error", message: "BSE holdings are unavailable. The last reported snapshot has not been cleared." });
+        return res.status(502).json({ status: "error", message: "Holdings from the exchange are unavailable. The last reported snapshot has not been cleared." });
       }
       const items = rows.filter((o) => !o?.status || HELD.has(String(o.status).toUpperCase()));
       // order_list names the scheme but never its category, so every row used to fall back
@@ -2138,6 +2138,10 @@ class StarMFController {
       // Newest first. Rows with no date sink to the bottom rather than jumbling the top.
       orders.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
 
+      // QA I52 — the Orders page asks for one filtered page; every other caller (holdings,
+      // XIRR, reports) sends no `length` and still gets the whole list.
+      if (req.body?.length != null) return res.json({ status: "success", data: pageOrders(orders, req.body) });
+
       return res.json({ status: "success", data: { orders, count: orders.length } });
     } catch (error) {
       return res.status(500).json({ status: "error", message: error.message });
@@ -2175,7 +2179,7 @@ class StarMFController {
     // pan_holders / holding_nature come from BSE's own UCC record; a QA book has none.
     const info = canned ? null : await this.lookupUcc(req.ucc);
     const result = await this.callTrxn("cancelPurchaseOrder", buildCancelOrderPayload(id, { ucc: req.ucc, info, remark: input.remark }));
-    const failure = result?._status ? String(result.message || "BSE did not cancel the order.") : bseFailure(result);
+    const failure = result?._status ? String(result.message || "The exchange did not cancel the order.") : bseFailure(result);
     if (failure) return res.status(502).json({ status: "error", message: failure });
 
     await reportStatusChanges(req, [
@@ -2252,7 +2256,7 @@ class StarMFController {
     if (!record) {
       // lookupUcc null deta hai chahe BSE down ho ya UCC hai hi nahi — dono ko ek hi
       // sach mat batao, log/support isi message ko padhte hain.
-      return res.status(502).json({ status: "error", message: "Could not read this UCC from BSE" });
+      return res.status(502).json({ status: "error", message: "Could not read this UCC from the exchange" });
     }
 
     // Client code browser se aata hai, is liye maalik ka faisla BSE ke record se hota hai:
@@ -2355,7 +2359,7 @@ class StarMFController {
         // stale-if-error: kal ka catalogue dikhana 502 se behtar hai.
         const stale = getListCache(cacheKey, true);
         if (stale) return res.json(stale);
-        return res.status(502).json({ status: "error", message: "BSE scheme list unavailable" });
+        return res.status(502).json({ status: "error", message: "Scheme list unavailable from the exchange" });
       }
       const payload = {
         status: "success",
@@ -2506,7 +2510,7 @@ class StarMFController {
       // Category average + rank, read off the in-memory master index. No network: the peer
       // NAV fan-out this replaces is what used to time out at nginx, which is why both rows
       // had been reading "NA" on every fund.
-      const { categoryAvg, rank, peers: categoryPeers, rankedOf, categoryLabel } = categoryRanking(mapped);
+      const { categoryAvg, rank, peers: categoryPeers, rankedOf, categoryLabel, topPeers } = categoryRanking(mapped);
 
       const series = mf?.series || [];
       // Both forms of every period (Absolute / CAGR toggle) and the rolling-return
@@ -2526,9 +2530,12 @@ class StarMFController {
       // tiles that silently vanish: no priceable index for its category (debt, hybrid, gold,
       // international…), or one that exists but could not be measured against today.
       let alphaBetaNa = null;
+      // QA I64 — the benchmark's own trailing returns (annualised), from the same index series.
+      let benchmarkReturns = null;
       try {
         const pick = benchmarkFor(mapped);
         const bench = await benchmarkSeries(pick.name);
+        if (bench) benchmarkReturns = { name: bench.label, ...returnsBoth(bench.series).cagr };
         const ab = bench ? alphaBeta(series, bench.series) : null;
         if (ab) {
           risk = {
@@ -2626,6 +2633,8 @@ class StarMFController {
           // worst kind. The page prints this denominator beside every rank.
           rankedOf,
           categoryLabel,
+          topPeers,
+          benchmarkReturns,
         }
       });
 
@@ -2796,7 +2805,7 @@ class StarMFController {
     // "No valid responses generated". Yahin rok do, wajah saaf rahegi.
     const info = await this.lookupUcc(ucc);
     if (!info) {
-      return res.status(404).json({ status: "error", message: `UCC ${ucc} not found on BSE` });
+      return res.status(404).json({ status: "error", message: `UCC ${ucc} not found on the exchange` });
     }
     const reqObj = twoFaUccPayload(event, { ucc, info, memberCode: this.memberCode });
     return this.handleFetch2FALinkRequest(serviceMethod, reqObj, res);
@@ -2918,7 +2927,7 @@ class StarMFController {
       if (!currentNav || !oldNav) {
         return res.json({
           status: "partial_data",
-          message: "NAV data not available for one of the dates. BSE historical data might be limited.",
+          message: "NAV data not available for one of the dates. Historical NAV data might be limited.",
           details: {
             current_nav: currentNav || "N/A",
             old_nav: oldNav || "N/A",
@@ -3242,7 +3251,7 @@ class StarMFController {
         message: "Your authorisation could not be saved. No mandate has been submitted; please try again." });
     }
     const result = await this.callMandate("registerMandate", payload);
-    const failure = result?._status ? String(result.message || "BSE did not register the mandate.") : bseFailure(result);
+    const failure = result?._status ? String(result.message || "The exchange did not register the mandate.") : bseFailure(result);
     if (failure) {
       // Filed as failed so the investor is told it needs another go (Laravel's notice).
       await recordMandate(req, { mode, status: "failed", amount: requested, sip_reg_no: sipRegNo || null, note: failure.slice(0, 300) });

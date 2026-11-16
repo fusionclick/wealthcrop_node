@@ -57,10 +57,13 @@ describe("portfolioMetrics", () => {
     disclosure: async () => ({ sectors: [{ name: "Financials", pct: 40 }, { name: "IT", pct: 60 }] }),
   };
 
-  it("measures the portfolio with scheme.js's own ratios, plus beta against the Nifty 50", async () => {
+  // I23 (client decision, 2026-11) — Sharpe, volatility, VaR and beta are no longer shown to
+  // investors, so this endpoint stopped sending them; the Nifty 50 beta became the composite
+  // benchmark (I48, phase4Benchmark.test.js). What is still shown is still scheme.js's maths.
+  it("measures the portfolio with scheme.js's own ratios and sends no MPT figures", async () => {
     const res = await portfolioMetrics(
       [
-        { isin: "INF000000001", name: "Fund A", units: 100 },
+        { isin: "INF000000001", name: "Fund A", category: "Flexi Cap", units: 100 },
         { isin: "", scheme_code: "NOISIN", name: "Fixture", units: 10 },
       ],
       deps
@@ -69,12 +72,9 @@ describe("portfolioMetrics", () => {
     // One fund held: the portfolio IS that fund scaled, so every ratio must equal the
     // fund's own — which is exactly what reusing ratiosFromSeries guarantees.
     const own = ratiosFromSeries(fund);
-    assert.equal(res.metrics.volatility, own.volatility);
-    assert.equal(res.metrics.sharpe, own.sharpe);
     assert.equal(res.metrics.maxDrawdown, own.maxDrawdown);
-    assert.equal(res.metrics.var95, own.var95);
-    assert.ok(Number.isFinite(res.metrics.beta) && res.metrics.beta > 0, "beta comes from alphaBeta against the index");
-    assert.equal(res.metrics.benchmark, "Nifty 50");
+    for (const gone of ["volatility", "sharpe", "sortino", "var95", "beta", "alpha"]) assert.ok(!(gone in res.metrics), `${gone} is back`);
+    assert.ok(res.composite, "the portfolio's benchmark is the composite");
     assert.ok(res.metrics.annualisedReturn !== null);
 
     // A holding that cannot be priced is reported, not valued at a guess.
