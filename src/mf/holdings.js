@@ -9,6 +9,7 @@ const { configData } = require("../config");
  * probed, all 404), the enrichment feed publishes none, and AMFI puts out per-AMC PDFs
  * rather than data. So the source is the admin panel — an admin uploads the disclosure and
  * Laravel serves it here, the same way `hidden.js` reads the catalogue blocklist.
+ * QA B9: Laravel now serves indianapi.in's holdings first, and this upload only as the fallback.
  *
  * Fail-open, like the rest of the fund page: a scheme with no uploaded portfolio, or an
  * unreachable Laravel, means the holdings section is absent. It never means an empty table
@@ -60,7 +61,7 @@ function shape(data) {
 /**
  * The scheme's latest disclosed portfolio, or EMPTY. Never throws.
  */
-async function getHoldings(isin, code) {
+async function getHoldings(isin, code, name) {
   const key = keyOf(isin, code);
   if (key === "|") return EMPTY;
 
@@ -70,7 +71,9 @@ async function getHoldings(isin, code) {
   if (inFlight.has(key)) return inFlight.get(key);
 
   const job = axios
-    .get(url(), { params: { isin: isin || "", code: code || "" }, timeout: 8000 })
+    // QA B9 — the name lets Laravel find the scheme on indianapi.in (no ISIN lookup there); 20s
+    // because its first fetch of a scheme measured up to ~7s, cached in Laravel for a day after.
+    .get(url(), { params: { isin: isin || "", code: code || "", name: name || "" }, timeout: 20000 })
     .then((res) => {
       const value = shape(res?.data?.data);
       remember(key, value, value === EMPTY ? MISS_TTL_MS : TTL_MS);

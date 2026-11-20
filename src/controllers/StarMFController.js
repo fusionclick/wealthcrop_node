@@ -2505,7 +2505,7 @@ class StarMFController {
       // Ticket 5 — the AMC's monthly portfolio disclosure, as uploaded through the admin
       // panel. Fail-open: no upload for this scheme means the holdings sections stay hidden,
       // exactly as before.
-      const profile = fundProfile(await getHoldings(mapped.scheme_isin, mapped.scheme_bse_code || scheme_code));
+      const profile = fundProfile(await getHoldings(mapped.scheme_isin, mapped.scheme_bse_code || scheme_code, mapped.name));
       const ratios = ratiosFromSeries(mf?.series || []);
       // Category average + rank, read off the in-memory master index. No network: the peer
       // NAV fan-out this replaces is what used to time out at nginx, which is why both rows
