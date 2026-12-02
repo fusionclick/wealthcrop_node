@@ -143,6 +143,4 @@ config.bat
 
 
 # Local env — never commit
-.env
-.env.*
 !.env.example
