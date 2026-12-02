@@ -4,7 +4,7 @@ const StarMFService = require("bse-starmfv2-sdk");
 const { isTransactable, mapScheme, pickScheme, navLookup, calcReturns, buildChartSeries, fundProfile, ratiosFromSeries, parseListQuery, listCacheKey, getListCache, setListCache, schemeTransactions, returnsBoth, rollingReturns, alphaBeta, lockInFromYears, effectiveLockIn, minSources } = require("../mf/scheme");
 // Dev only (Audit #1-#11 demo): inert unless MF_DEV_CATALOGUE_SNAPSHOT is set.
 const { snapshotScheme } = require("../mf/devSnapshot");
-const { getEnrichment, documentsUrl } = require("../mf/kuvera");
+const { getEnrichment, documentsUrl, RISK_LEVELS } = require("../mf/kuvera");
 const { redemptionVerdict } = require("../mf/lockin");
 const { benchmarkSeries, benchmarkFor, resolveBenchmark } = require("../mf/benchmark");
 const { loadFundNav } = require("../mf/mfapi");
@@ -33,7 +33,7 @@ const {
   netUnits,
   swpOverValue,
 } = require("../mf/xsp");
-const { checkSuitability, checkDisclaimers, DISCLAIMERS, REQUIRED_ACKS, LEGAL_ENTITY, DISTRIBUTOR_ARN } = require("../mf/suitability");
+const { checkSuitability, checkDisclaimers, investorProfileOf, RISK_POLICY, DISCLAIMERS, REQUIRED_ACKS, LEGAL_ENTITY, DISTRIBUTOR_ARN } = require("../mf/suitability");
 
 // AMFI compliance spec §1.B and §2. The version is what the consent log stores, so it is
 // declared once here and travels with the text to the browser; bump it whenever the wording
@@ -991,6 +991,47 @@ class StarMFController {
    * gate alone, via `suitability:false`. A one-off redemption takes neither (see
    * purchaseNewOrder): it is the exit, and the disclaimer gate fails closed.
    */
+  /** The mapped scheme plus its SEBI riskometer level (BSE's master has none; see gateOrder). */
+  async schemeWithRisk(rawScheme) {
+    if (!rawScheme) return {};
+    const mapped = mapScheme(rawScheme);
+    let risk = mapped.risk || null;
+    if (!risk) {
+      try {
+        risk = (await getEnrichment(mapped.scheme_bse_code))?.risk || null;
+      } catch (e) {
+        console.warn("[gate] risk level unavailable:", e.message);
+      }
+    }
+    return { ...mapped, risk };
+  }
+
+  /**
+   * QA I66 — "Pick Suitable for Me" on the fund page: the order gate's own suitability check,
+   * run without an order, plus the riskometer levels this investor's profile allows so the
+   * page can list suitable funds. The order path still runs the check itself.
+   */
+  suitability = async (req, res) => {
+    const raw = await this.lookupScheme(String(req.body?.scheme_code || "").trim());
+    if (!raw) return res.status(404).json({ status: "error", message: "Scheme not found." });
+    const scheme = await this.schemeWithRisk(raw);
+    const policy = await getRiskPolicy();
+    const result = checkSuitability(req.investor, scheme, policy);
+    const profile = investorProfileOf(req.investor);
+    const ceiling = profile ? policy?.[profile] ?? RISK_POLICY[profile] : 0;
+    return res.json({
+      status: "success",
+      data: {
+        ok: result.ok,
+        code: result.code || null,
+        message: result.message || null,
+        profile,
+        risk: scheme.risk || null,
+        allowed_risks: RISK_LEVELS.slice(0, ceiling),
+      },
+    });
+  };
+
   async gateOrder(req, rawScheme, { suitability = true, approval = null } = {}) {
     // Hierarchy rule 2 (QA A6) — Laravel sets orders_blocked while the investor's partner is
     // not KYD compliant or has no node. Only money going in is stopped (`suitability` is true
@@ -1014,19 +1055,7 @@ class StarMFController {
     // riskometer level — BSE's master has no such column. Map it, then ask the enrichment
     // source for the level, exactly as the fund page does. Fail-open there means the
     // category rules carry the check on their own, which is the documented behaviour.
-    let scheme = {};
-    if (rawScheme) {
-      const mapped = mapScheme(rawScheme);
-      let risk = mapped.risk || null;
-      if (!risk) {
-        try {
-          risk = (await getEnrichment(mapped.scheme_bse_code))?.risk || null;
-        } catch (e) {
-          console.warn("[gate] risk level unavailable:", e.message);
-        }
-      }
-      scheme = { ...mapped, risk };
-    }
+    const scheme = await this.schemeWithRisk(rawScheme);
     // Ticket 23 — the ceilings come from the admin panel. Awaited here, at the one place
     // every order path already funnels through, so a compliance change takes effect within
     // the cache TTL and no caller has to remember to load it.

@@ -74,6 +74,8 @@ router.post("/purchaseNewOrder", ...auth, StarMFController.purchaseNewOrder);
 router.post("/updatePurchaseOrder", ...auth, StarMFController.updatePurchaseOrder);
 router.post("/getOrder", ...auth, StarMFController.getOrder);
 router.post("/getClientPortfolio", requireInvestor, StarMFController.getClientPortfolio);
+// QA I66 — the fund page's "Pick Suitable for Me": the order gate's suitability check, no order.
+router.post("/suitability", requireInvestor, StarMFController.suitability);
 // Same BSE endpoint as getClientPortfolio, opposite intent: every order, every status.
 router.post("/orderHistory", requireInvestor, StarMFController.orderHistory);
 // Roadmap 3.1 — Laravel's scheduled poll; server to server, no investor session.
