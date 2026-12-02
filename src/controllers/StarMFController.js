@@ -992,6 +992,14 @@ class StarMFController {
    * purchaseNewOrder): it is the exit, and the disclaimer gate fails closed.
    */
   async gateOrder(req, rawScheme, { suitability = true, approval = null } = {}) {
+    // Hierarchy rule 2 (QA A6) — Laravel sets orders_blocked while the investor's partner is
+    // not KYD compliant or has no node. Only money going in is stopped (`suitability` is true
+    // exactly for buys, SIPs, top-ups, switches and STPs): an investor's own redemption or SWP
+    // must never be held hostage to their distributor's paperwork.
+    if (suitability && req.investor?.orders_blocked) {
+      return { status: "error", code: "partner_blocked", httpStatus: 403,
+        message: "New investments are paused on your account while your distributor completes a compliance check. Redemptions remain open." };
+    }
     // Audit #33 — the RM register is read from the same cache the ARN in every payload comes
     // from (the checkout's own /disclaimers call keeps it warm); a cold cache is an empty
     // register, so an RM-assisted order fails closed rather than trusting an unknown EUIN.
