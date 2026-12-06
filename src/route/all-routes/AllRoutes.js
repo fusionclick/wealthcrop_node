@@ -112,6 +112,15 @@ router.post("/scheme-details", StarMFController.getSchemeDetails);
 router.post("/scheme-compare", StarMFController.compareSchemes);
 router.post("/getNavMasterList", StarMFController.getNavMasterList);
 router.post("/getSchemeReturns", StarMFController.getSchemeReturns);
+// Client 2026-12-06 — NFOs from BSE's scheme master; public, like the NFO page.
+router.get("/nfos", async (req, res) => {
+  try {
+    res.json({ status: "success", data: await require("../../mf/catalogue").getNfos(StarMFController) });
+  } catch (err) {
+    console.warn("[mf] nfos failed:", err.message);
+    res.json({ status: "success", data: [] });
+  }
+});
 
 // NFT
 // ponytail: ye investor ka bank/nominee/contact BSE par badalte hain — file ke har

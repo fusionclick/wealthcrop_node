@@ -1,16 +1,21 @@
-// READ-ONLY probe: how does BSE's scheme master mark a New Fund Offer?
-// Client 2026-12-06 wants NFOs fed automatically from BSE (manual entry stays as the backup),
-// and nobody has seen an NFO row yet: the local snapshot keeps only transactable schemes.
+// READ-ONLY probe: the NFO rows in BSE's scheme master, with the fields that describe them.
+// Found 2026-12-06: BSE marks an NFO with scheme_offer_status "NFO" (29 of 28,140 rows) and
+// carries nfo_open_date / nfo_close_date / nfo_allotment_date / scheme_nfo_date_time_detail.
 // BSE is IP-whitelisted, so run this on the backend EC2:
 //   docker compose exec -T api node - < deploy/probe-nfo-fields.js
 const ctrl = require("/app/src/controllers/StarMFController");
 
+const PICK = [
+  "scheme_bse_code", "scheme_isin", "scheme_name", "scheme_amc_name", "scheme_plan", "scheme_option",
+  "scheme_category", "scheme_sub_category", "scheme_type", "scheme_offer_status", "scheme_offer_type",
+  "scheme_nfo_date_time_detail", "nfo_open_date", "nfo_close_date", "nfo_allotment_date", "reopen_date",
+  "is_active", "amc_active_flag",
+];
+
 (async () => {
   await ctrl.loginFunc();
-  const status = {};
-  const nfoKeys = new Set();
-  const recent = [];
-  const soon = Date.now() - 90 * 86400000;
+  const nfos = [];
+  let first = null;
   for (let start = 0; ; start += 100) {
     const res = await ctrl.masterDataService.getSchemeMasterList(ctrl.accessToken, {
       data: { start, length: 100, fields: ["ALL"], count_only: false, filter_param: {}, search: {} },
@@ -18,19 +23,19 @@ const ctrl = require("/app/src/controllers/StarMFController");
     const rows = res?.data?.lists || [];
     if (!rows.length) break;
     for (const r of rows) {
-      const s = String(r.scheme_offer_status ?? "<none>");
-      status[s] = (status[s] || 0) + 1;
-      for (const k of Object.keys(r)) if (/nfo|offer|launch|allot|reopen|close/i.test(k)) nfoKeys.add(k);
+      if (!/^nfo$/i.test(String(r.scheme_offer_status || "").trim())) continue;
+      first = first || Object.keys(r);
       const buy = (r.lumpsum || []).find((l) => /^purchase$/i.test(l?.scheme_transaction_type || ""));
-      const from = Date.parse(buy?.scheme_transaction_effective_start_date);
-      if ((Number.isFinite(from) && from > soon) || !/^open$/i.test(s)) {
-        if (recent.length < 25) recent.push({ code: r.scheme_bse_code, name: r.scheme_name, status: s, purchase: buy, ...Object.fromEntries([...nfoKeys].map((k) => [k, r[k]])) });
-      }
+      nfos.push({
+        ...Object.fromEntries(PICK.map((k) => [k, r[k]])),
+        min: buy?.scheme_transaction_single_details?.scheme_transaction_amt?.scheme_transaction_min_amt ?? null,
+        window: [buy?.scheme_transaction_effective_start_date, buy?.scheme_transaction_effective_end_date],
+      });
     }
     if (rows.length < 100) break;
   }
-  console.log(JSON.stringify({ status, nfoKeys: [...nfoKeys], sample: recent }, null, 2));
-  process.exit(0);
+  // stdout to a pipe is async in Node: exit only once it has drained, or the tail is lost.
+  process.stdout.write("\n@@RESULT@@" + JSON.stringify({ count: nfos.length, allKeys: first, nfos }) + "\n", () => process.exit(0));
 })().catch((e) => {
   console.error(e);
   process.exit(1);

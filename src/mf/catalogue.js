@@ -1,4 +1,4 @@
-const { mapScheme, isTransactable, matchesCategory, subCategoryOf } = require("./scheme");
+const { mapScheme, isTransactable, matchesCategory, subCategoryOf, nfoFromRow } = require("./scheme");
 const { getAmfiNavs } = require("./amfiNav");
 const { navFor, navDateFor } = require("./navStore");
 const { getHidden, isHidden } = require("./hidden");
@@ -103,6 +103,8 @@ let masterInflight = null;
 
 async function buildMaster(controller) {
   const list = [];
+  // Client 2026-12-06 — BSE's NFO rows, caught on the same pass (no second walk of 28k rows).
+  const nfos = [];
   let fields = [];
   // ponytail: BSE apni marzi se page chhota kar sakta hai. Agar hum CHUNK maangein aur wo
   // kam bheje, to "rows.length < chunk" pehle hi page par loop tor deta aur catalogue
@@ -123,6 +125,10 @@ async function buildMaster(controller) {
     // Order phir bhi nahi ja sakta (UCC demat par hai, BSE msgid 1020 phys_ucc deta hai);
     // rok MutualFundInvestPage ke `dematBlocked` par hai, list par nahi.
     for (const row of rows) if (isTransactable(row)) list.push(mapScheme(row, list.length));
+    for (const row of rows) {
+      const nfo = nfoFromRow(row);
+      if (nfo) nfos.push(nfo);
+    }
     const count = Number(res?.data?.count);
     if (Number.isFinite(count)) reported = count;
     start += rows.length;
@@ -135,7 +141,7 @@ async function buildMaster(controller) {
   if (partial) {
     console.warn(`[mf] master build stopped at ${start} of ${reported} rows — serving a partial catalogue, retrying soon`);
   }
-  return { at: partial ? Date.now() - MASTER_TTL_MS + PARTIAL_RETRY_MS : Date.now(), list, fields };
+  return { at: partial ? Date.now() - MASTER_TTL_MS + PARTIAL_RETRY_MS : Date.now(), list, fields, nfos };
 }
 
 /** Mapped, transactable master. Refreshed at most once per TTL, one build at a time. */
@@ -215,6 +221,20 @@ async function coldPage(controller, q, start, length) {
     // One BSE page is not the catalogue's vocabulary; the filter waits for the real index.
     facets: [],
   };
+}
+
+/**
+ * Client 2026-12-06 — the NFO page's BSE feed. Never waits on a build (one is ~6 minutes): a
+ * cold index answers [] and starts one, and the page still has the admin's manual NFOs.
+ * Schemes hidden in Admin stay hidden here too.
+ */
+async function getNfos(controller) {
+  if (!master.list.length && !snapshotMaster()) {
+    getMaster(controller).catch((err) => console.warn("[mf] master build failed:", err.message));
+    return [];
+  }
+  const hidden = await getHidden();
+  return (master.nfos || []).filter((n) => !isHidden(hidden, n));
 }
 
 async function getCatalogue(controller, q = {}) {
@@ -603,4 +623,4 @@ function categoryRanking(scheme = {}, list = master.list) {
   return { categoryAvg, rank, peers: peers.length, rankedOf: out, categoryLabel: label, topPeers };
 }
 
-module.exports = { getCatalogue, query, facetsOf, warmCatalogue, schemeCategories, categoryRanking, AMFI_FALLBACK };
+module.exports = { getCatalogue, getNfos, query, facetsOf, warmCatalogue, schemeCategories, categoryRanking, AMFI_FALLBACK };

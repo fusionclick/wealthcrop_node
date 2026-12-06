@@ -839,6 +839,41 @@ function peerRiskRatios(series = [], benchSeries = []) {
   };
 }
 
+/**
+ * Client 2026-12-06 — NFOs fed from BSE, with the admin's manual list as the backup. BSE marks a
+ * New Fund Offer with scheme_offer_status "NFO" and dates it with nfo_open_date / nfo_close_date
+ * (probed live 2026-12-06). Returns Laravel's Nfo::toApiArray shape so the page needs no second
+ * renderer; null for anything a distributor cannot list (not an NFO, undated, Direct plan,
+ * IDCW variant of a scheme whose Growth row is the card).
+ */
+const nfoDay = (v) => String(v || "").match(/\d{4}-\d{2}-\d{2}/)?.[0] || null;
+function nfoFromRow(row = {}) {
+  if (!/^nfo$/i.test(String(row.scheme_offer_status || "").trim())) return null;
+  if (flag(row.is_active) === false || flag(row.amc_active_flag) === false) return null;
+  const open = nfoDay(row.nfo_open_date);
+  const close = nfoDay(row.nfo_close_date);
+  if (!open || !close) return null;
+  const m = mapScheme(row);
+  if (m.plan === "Direct" || /^IDCW/.test(m.payout || "")) return null;
+  return {
+    id: `bse:${m.scheme_bse_code}`,
+    source: "bse",
+    scheme_name: m.name,
+    amc: m.scheme_amc_name,
+    category: m.category,
+    // subType is "Category • Sub"; the card joins category and sub_category itself.
+    sub_category: m.subType.split(" • ").slice(1).join(" • ") || null,
+    risk: m.risk,
+    open_date: open,
+    close_date: close,
+    min_investment: m.minLumpsum,
+    min_sip: m.minSip,
+    scheme_bse_code: m.scheme_bse_code,
+    scheme_isin: m.scheme_isin,
+    sid_url: null,
+  };
+}
+
 function parseListQuery(body = {}) {
   const src = body.data && typeof body.data === "object" ? body.data : body;
   const start = Math.max(0, Number(src.start ?? 0) || 0);
@@ -1066,6 +1101,7 @@ module.exports = {
   sectorsFromHoldings,
   ratiosFromSeries,
   peerRiskRatios,
+  nfoFromRow,
   parseListQuery,
   matchesCategory,
   categorySearch,
