@@ -766,13 +766,13 @@ function fundProfile(uploaded = null) {
 const RISK_FREE = 0.07; // ~1y Indian G-sec. Move to config when it needs to track.
 const TRADING_DAYS = 252;
 
-function ratiosFromSeries(sorted = []) {
+function ratiosFromSeries(sorted = [], days = TRADING_DAYS) {
   const rets = [];
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1].nav;
     if (prev > 0) rets.push(sorted[i].nav / prev - 1);
   }
-  const slice = rets.slice(-TRADING_DAYS);
+  const slice = rets.slice(-days);
   if (slice.length < 20) return {};
 
   const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
@@ -820,6 +820,22 @@ function ratiosFromSeries(sorted = []) {
     var95: var95 == null ? null : r2(var95 * 100),
     riskFreeRate: r2(RISK_FREE * 100),
     window: slice.length,
+  };
+}
+
+/**
+ * Client 2026-12-06 — Sharpe and Alpha in the fund page's Peer Comparison table, and nowhere
+ * else (I23 still holds for every other investor screen). Every row is measured on the same
+ * trailing 3 years so the funds are comparable; a fund younger than that gets nulls rather
+ * than a shorter window printed under a "3Y" heading.
+ */
+const PEER_DAYS = 3 * TRADING_DAYS;
+function peerRiskRatios(series = [], benchSeries = []) {
+  if (series.length <= PEER_DAYS) return { sharpe: null, alpha: null };
+  const recent = series.slice(-(PEER_DAYS + 1));
+  return {
+    sharpe: ratiosFromSeries(recent, PEER_DAYS).sharpe ?? null,
+    alpha: alphaBeta(recent, benchSeries)?.alpha ?? null,
   };
 }
 
@@ -1049,6 +1065,7 @@ module.exports = {
   fundProfile,
   sectorsFromHoldings,
   ratiosFromSeries,
+  peerRiskRatios,
   parseListQuery,
   matchesCategory,
   categorySearch,

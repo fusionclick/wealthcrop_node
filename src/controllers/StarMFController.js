@@ -1,7 +1,7 @@
 const { configData, IS_BSE_DEMO, bseHttpsAgent } = require("../config");
 const axios = require("axios");
 const StarMFService = require("bse-starmfv2-sdk");
-const { isTransactable, mapScheme, pickScheme, navLookup, calcReturns, buildChartSeries, fundProfile, ratiosFromSeries, parseListQuery, listCacheKey, getListCache, setListCache, schemeTransactions, returnsBoth, rollingReturns, alphaBeta, lockInFromYears, effectiveLockIn, minSources } = require("../mf/scheme");
+const { isTransactable, mapScheme, pickScheme, navLookup, calcReturns, buildChartSeries, fundProfile, ratiosFromSeries, peerRiskRatios, parseListQuery, listCacheKey, getListCache, setListCache, schemeTransactions, returnsBoth, rollingReturns, alphaBeta, lockInFromYears, effectiveLockIn, minSources } = require("../mf/scheme");
 // Dev only (Audit #1-#11 demo): inert unless MF_DEV_CATALOGUE_SNAPSHOT is set.
 const { snapshotScheme } = require("../mf/devSnapshot");
 const { getEnrichment, documentsUrl, RISK_LEVELS } = require("../mf/kuvera");
@@ -2569,10 +2569,12 @@ class StarMFController {
       let alphaBetaNa = null;
       // QA I64 — the benchmark's own trailing returns (annualised), from the same index series.
       let benchmarkReturns = null;
+      let benchSeries = [];
       try {
         const pick = benchmarkFor(mapped);
         const bench = await benchmarkSeries(pick.name);
         if (bench) benchmarkReturns = { name: bench.label, ...returnsBoth(bench.series).cagr };
+        benchSeries = bench?.series || [];
         const ab = bench ? alphaBeta(series, bench.series) : null;
         if (ab) {
           risk = {
@@ -2592,6 +2594,19 @@ class StarMFController {
       } catch (e) {
         console.warn("[mf] alpha/beta unavailable:", e.message);
       }
+
+      // Client 2026-12-06 — Sharpe and Alpha for the Peer Comparison rows (see peerRiskRatios).
+      // Only the three peers' NAVs are fetched, not the category fan-out that used to time out
+      // at nginx. A peer slower than 4s shows "—" this time; its fetch finishes into the 6h
+      // mfapi cache, so the next view has it.
+      const selfRisk = peerRiskRatios(series, benchSeries);
+      const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))]);
+      const peersWithRisk = await Promise.all(
+        (topPeers || []).map(async (p) => {
+          const nav = await within(loadFundNav(p.scheme_isin, p.name).catch(() => null), 4000);
+          return { ...p, ...peerRiskRatios(nav?.series || [], benchSeries) };
+        }),
+      );
 
       // Manager, objective and the SEBI risk level — none of them exist in BSE's master.
       // Dev snapshot: the recorded row carries the live site's copy, used when the feed misses.
@@ -2670,7 +2685,8 @@ class StarMFController {
           // worst kind. The page prints this denominator beside every rank.
           rankedOf,
           categoryLabel,
-          topPeers,
+          topPeers: peersWithRisk,
+          selfRisk,
           benchmarkReturns,
         }
       });
