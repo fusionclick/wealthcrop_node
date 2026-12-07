@@ -52,6 +52,9 @@ const { getLimits, applyFloor } = require("../mf/platformLimits");
 const { storedOrders, orderKey, statusChanges, reportStatusChanges, recordOrder, pageOrders } = require("../mf/storedOrders");
 const { getHoldings } = require("../mf/holdings");
 const { mapBseErrors } = require("../mf/bseFieldErrors");
+const nse = require("../mf/nseOrders");
+const { configured: nseConfigured } = require("../mf/nse");
+const { bseUnavailable, bseNeverConnected } = nse;
 const orderRequestData = require("../requestData/orderRequestData");
 const nftRequestData = require("../requestData/nftRequestData");
 const schemeRequestData = require("../requestData/schemeRequestData");
@@ -707,16 +710,29 @@ class StarMFController {
     return { status: "error", message: String(message), detail };
   }
 
-  async executeWithRetry(serviceInstance, serviceMethod, reqObj, res, transform = (response) => response) {
+  async executeWithRetry(serviceInstance, serviceMethod, reqObj, res, transform = (response) => response, { fallback = null } = {}) {
+    // QA B3 — BSE unreachable (login down, no body, or a gateway page) hands the request to
+    // NSE when the caller gave a fallback. A JSON answer from BSE, rejection included, never
+    // does: BSE saying no is not BSE being down, and the same order must not go to both.
+    const toNse = async (why) => {
+      console.warn(`[nse] ${serviceMethod}: BSE unavailable (${why}) — routing to NSE`);
+      try {
+        return res.json(await fallback());
+      } catch (e) {
+        console.error(`[nse] ${serviceMethod} fallback failed:`, e.message);
+        return res.status(502).json({ status: "error", exchange: "NSE", message: `BSE is unreachable and NSE did not accept it: ${e.message}` });
+      }
+    };
     // ponytail: pehle har request par ek naya login hota tha — extra round trip aur BSE
     // par session churn (naya token purane ko mar deta hai, jis se doosri in-flight
     // request 401 khaati thi). Expiry ab response interceptor sambhalta hai, is liye
     // login sirf tab jab token hai hi nahi.
     let loginResp = this.accessToken ? { status: "success" } : await this.loginFunc();
     if (loginResp?.status === "error") {
+      if (fallback) return toNse(`login: ${loginResp.message}`);
       return res.status(502).json(loginResp);
     }
-    
+
     const requestData = reqObj;
     console.log(`Payload for ${serviceMethod}:`, JSON.stringify(requestData, null, 2));
 
@@ -725,6 +741,7 @@ class StarMFController {
         this.accessToken,
         requestData
       );
+      if (fallback && bseUnavailable(response)) return toNse("gateway 502/503");
       console.log(`Response for ${serviceMethod}:`, JSON.stringify(response).slice(0, 2000));
       const failure = bseFailure(response);
       if (failure) {
@@ -759,6 +776,7 @@ class StarMFController {
       }
       
       console.error(`Error in ${serviceMethod}:`, error);
+      if (fallback && bseNeverConnected(error)) return toNse(error.code);
       return res.status(500).json({ status: "error", error: "Internal Server Error", message: bseMessage(error), details: error.message });
     }
   }
@@ -806,13 +824,13 @@ class StarMFController {
     };
   }
 
-  async handleTrxnRequest(serviceMethod, reqObj, res, transform) {
+  async handleTrxnRequest(serviceMethod, reqObj, res, transform, opts) {
     // Every BSE trxn call funnels through here, so one check covers order_list, sxp_list
     // and the registration mutations rather than seven separate ones. Returns null unless
     // MF_QA_UCC lists this exact client code, in which case nothing below changes.
     const canned = qaAnswer(serviceMethod, reqObj);
     if (canned) return res.json(transform ? transform(canned) : canned);
-    return this.executeWithRetry("trxnService", serviceMethod, reqObj, res, transform);
+    return this.executeWithRetry("trxnService", serviceMethod, reqObj, res, transform, opts);
   }
 
   async handlePaymentRequest(serviceMethod, reqObj, res) {
@@ -1396,7 +1414,23 @@ class StarMFController {
         refId: req.consentRef,
       }
     );
-    return this.handleTrxnRequest("xspRegister", reqObj, res);
+    // QA B3 — BSE down: a SIP registers on NSE as an XSIP, paid by the investor's NSE mandate
+    // (a BSE mandate id means nothing to NSE). SWP/STP stay BSE-only.
+    const isin = type === "sip" ? mapScheme(target || {})?.scheme_isin : null;
+    const fallback = nseConfigured() && isin
+      ? async () => {
+          const nseMandate = (await storedMandates(req)).find((m) => m.mode === "nse_enach" && m.exch_mandate_id);
+          if (!nseMandate) throw new Error("Set up an NSE auto-debit mandate first.");
+          const [state] = await nse.mandateStatus({ ucc, mandateId: nseMandate.exch_mandate_id });
+          if (!/APPROV/i.test(String(state?.status || ""))) throw new Error("Your NSE auto-debit mandate is not approved yet.");
+          const d = reqObj?.data || {};
+          return nse.registerXsip(
+            { frequency: d.freq, start_date: d.start_date, end_date: d.end_date, amount: d.amount, installments: d.ninstallments, folio: d.src_folio, email: req.investor?.email || "", mobile: investorMobile(req.investor) || "", member_ref: d.mem_sxp_ref_id, demat: Boolean(d.depository_acct) },
+            { isin, ucc, mandateId: nseMandate.exch_mandate_id, euin: req.rmEuin || "" }
+          );
+        }
+      : null;
+    return this.handleTrxnRequest("xspRegister", reqObj, res, undefined, { fallback });
   };
   getAllXsp = async (req, res) => {
     const ucc = req.ucc || investorUcc(req.investor);
@@ -1809,7 +1843,13 @@ class StarMFController {
       { ucc, memberCode: this.memberCode, mobile, euin: req.rmEuin || "" }
     );
     const reqObj = { data: { orders: [normalized] } };
-    return this.handleTrxnRequest("purchaseNewOrder", reqObj, res);
+    // QA B3 — BSE down: the same purchase/redemption goes to NSE under the same UCC. A switch
+    // stays BSE-only (NSE's SWITCH API is separate and not wired).
+    const isin = mapScheme(scheme || {})?.scheme_isin;
+    const fallback = nseConfigured() && isin && (orderType === "p" || orderType === "r")
+      ? () => nse.placeOrder(normalized, { isin, ucc, euin: req.rmEuin || "" })
+      : null;
+    return this.handleTrxnRequest("purchaseNewOrder", reqObj, res, undefined, { fallback });
   };
   updatePurchaseOrder = async (req, res) => {
     if (!req.body || !Object.keys(req.body).length) {
@@ -2213,6 +2253,17 @@ class StarMFController {
       return res.status(409).json({ status: "error", message: `This order is already ${String(mine.status).toLowerCase()}.` });
     }
 
+    if (stored?.terminal === "NSE") {
+      try {
+        await nse.cancelOrder({ ucc: req.ucc, orderId: id, remarks: input.remark || "Cancelled by investor" });
+      } catch (e) {
+        return res.status(502).json({ status: "error", exchange: "NSE", message: e.message });
+      }
+      await reportStatusChanges(req, [
+        { bse_order_id: Number(id), state: "cancelled", bse_status: "CANCELLED", remarks: "Cancelled by investor" },
+      ]);
+      return res.json({ status: "success", message: "Order cancelled.", data: null });
+    }
     // pan_holders / holding_nature come from BSE's own UCC record; a QA book has none.
     const info = canned ? null : await this.lookupUcc(req.ucc);
     const result = await this.callTrxn("cancelPurchaseOrder", buildCancelOrderPayload(id, { ucc: req.ucc, info, remark: input.remark }));
@@ -3119,6 +3170,15 @@ class StarMFController {
     try {
       if (!req.body || !Object.keys(req.body).length) {
         return res.status(400).json({ status: "error", message: "Payment payload is required" });
+      }
+      // QA B3 — an order placed on NSE is paid on NSE. Same reply shape as BSE's link.
+      if (String(req.body?.data?.exchange || "").toUpperCase() === "NSE") {
+        try {
+          const bank = (req.investor?.bank_accounts || [])[0] || {};
+          return res.json(await nse.paymentLink({ ucc: req.ucc || investorUcc(req.investor), orderIds: req.body.data.order_ids || [], bank }));
+        } catch (e) {
+          return res.status(502).json({ status: "error", exchange: "NSE", message: e.message });
+        }
       }
       const loginResp = await this.loginFunc();
 

@@ -122,6 +122,9 @@ router.get("/nfos", async (req, res) => {
   }
 });
 
+// QA B3 — NSE NMF II: the investor's NSE UCC and mandate (the fallback exchange's prerequisites).
+router.use("/nse", require("./NseRoutes"));
+
 // NFT
 // ponytail: ye investor ka bank/nominee/contact BSE par badalte hain — file ke har
 // dusre mutating route ki tarah ...auth. Handler filhaal req.body padhta hi nahi

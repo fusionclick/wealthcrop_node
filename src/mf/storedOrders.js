@@ -62,6 +62,8 @@ async function storedOrders(req) {
     isin: o.scheme_isin || "",
     folio: o.folio || "",
     status: o.status || "",
+    // QA B3 — which exchange holds it; cancel and payment go back to that one.
+    terminal: o.terminal || "BSE",
     remarks: "",
     // Tells the UI this row has not been seen in BSE's list yet, so "pending" here means
     // "we have it, BSE has not confirmed" rather than "BSE says pending".
