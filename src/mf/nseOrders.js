@@ -84,6 +84,17 @@ function nseNfos(rows) {
   return out;
 }
 
+/**
+ * Owner 2026-12-09 — the NSE NFO open TODAY (IST) with this ISIN, or null. An NSE-only NFO has
+ * no BSE code, so purchaseNewOrder buys it straight on NSE; this is the check that it is one.
+ */
+async function openNfo(isin, { master = nseMaster, now = Date.now() } = {}) {
+  const want = s(isin).toUpperCase();
+  if (!/^INF[A-Z0-9]{9}$/.test(want)) return null;
+  const today = new Date(now + 5.5 * 3600000).toISOString().slice(0, 10);
+  return nseNfos(await master()).find((n) => n.scheme_isin === want && n.open_date <= today && today <= n.close_date) || null;
+}
+
 async function nseMaster({ post = nsePost, now = Date.now() } = {}) {
   if (cache.rows && now - cache.at < KEEP_MS) return cache.rows;
   if (!cache.inflight) {
@@ -391,6 +402,7 @@ const bseNeverConnected = (error) => !error?.response && NEVER_CONNECTED.has(Str
 module.exports = {
   nseMaster,
   nseNfos,
+  openNfo,
   parseMaster,
   pickScheme,
   orderPayload,

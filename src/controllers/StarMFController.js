@@ -1751,12 +1751,21 @@ class StarMFController {
     }
     const ucc = req.ucc || investorUcc(req.investor);
     const scheme = await this.lookupScheme(parsed.order.scheme);
+    // Owner 2026-12-09 — an NFO listed only on NSE has no BSE code: the browser sends its ISIN
+    // and it is bought straight on NSE. BSE never sees it, so it cannot be placed twice. A
+    // purchase only, only while NSE's own master says the offer is open today.
+    const nseNfo = !scheme && buying === "p" && nseConfigured()
+      ? await nse.openNfo(parsed.order.scheme).catch((e) => (console.warn("[nse] nfo lookup failed:", e.message), null))
+      : null;
     // QA 13.7 — the admin's Min Lumpsum, on top of the scheme's own. Only a purchase has a
     // house floor; a redemption is the investor's exit and takes the scheme's minimum alone.
     const houseFloor = String(parsed.order.type || "").toLowerCase() === "p"
       ? (await getLimits()).minLumpsum
       : 0;
-    const limits = checkSchemeLimits(parsed.order, scheme, houseFloor);
+    const nfoMin = nseNfo ? Math.max(Number(nseNfo.min_investment) || 0, houseFloor) : 0;
+    const limits = !nseNfo
+      ? checkSchemeLimits(parsed.order, scheme, houseFloor)
+      : Number(parsed.order.amount) < nfoMin ? { ok: false, error: `Minimum investment is ₹${nfoMin}` } : { ok: true };
     if (!limits.ok) {
       return res.status(400).json({ status: "error", message: limits.error });
     }
@@ -1786,7 +1795,7 @@ class StarMFController {
           kind: orderType === "sw" ? "switch" : "purchase",
           scheme_code: String(orderType === "sw" ? parsed.order.dest_scheme : parsed.order.scheme || ""),
           // `name` is what mapScheme returns; `scheme_name` was never set (see xspRegister).
-          scheme_name: mapScheme(target || {})?.name || "",
+          scheme_name: nseNfo?.scheme_name || mapScheme(target || {})?.name || "",
           amount: Number(parsed.order.amount) || 0,
           // Audit #49 — what to place again from Orders once an admin approves it.
           intent:
@@ -1860,6 +1869,14 @@ class StarMFController {
       // redemption never passes the gate, so it stays execution-only as before.
       { ucc, memberCode: this.memberCode, mobile, euin: req.rmEuin || "" }
     );
+    if (nseNfo) {
+      try {
+        return res.json(await nse.placeOrder(normalized, { isin: nseNfo.scheme_isin, ucc, euin: req.rmEuin || "" }));
+      } catch (e) {
+        console.error("[nse] nfo order failed:", e.message);
+        return res.status(502).json({ status: "error", exchange: "NSE", message: `NSE did not accept the order: ${e.message}` });
+      }
+    }
     const reqObj = { data: { orders: [normalized] } };
     // QA B3 — BSE down: the same purchase/redemption goes to NSE under the same UCC. A switch
     // stays BSE-only (NSE's SWITCH API is separate and not wired).

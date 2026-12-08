@@ -41,6 +41,16 @@ test("NFOs: settlement MF rows, open..close from start/maturity date, regular gr
   ]);
 });
 
+test("openNfo: an NSE NFO by ISIN, only while open today (IST)", async () => {
+  const H = "SCHEME CODE|ISIN|AMC CODE|SCHEME TYPE|SCHEME NAME|PURCHASE ALLOWED|NEW PURCHASE MIN AMOUNT|SETTLEMENT TYPE|SCHEME START DATE|MATURITY DATE";
+  const m = async () => n.parseMaster([H, "172DARG-GR|INF2JJD01227|ABAKKUS_MF|EQUITY|ABAKKUS DYNAMIC ASSET ALLOCATION FUND - REGULAR GROWTH|Y|500|MF|08-12-2026|22-12-2026"].join("\n"));
+  const at = (iso) => Date.parse(iso);
+  assert.equal((await n.openNfo("inf2jjd01227", { master: m, now: at("2026-12-22T18:00:00Z") })).min_investment, 500); // 23:30 IST, last day
+  assert.equal(await n.openNfo("INF2JJD01227", { master: m, now: at("2026-12-22T19:00:00Z") }), null); // 00:30 IST next day
+  assert.equal(await n.openNfo("INF2JJD01227", { master: m, now: at("2026-12-07T12:00:00Z") }), null); // not open yet
+  assert.equal(await n.openNfo("172DARG-GR", { master: m, now: at("2026-12-10T12:00:00Z") }), null); // a code, not an ISIN
+});
+
 test("purchase payload matches the spec sample's keys; execution-only declares N with no EUIN", () => {
   const p = n.orderPayload(
     { type: "p", amount: 5000, phys_or_demat: "P", mem_ord_ref_id: "ref-1", mobnum: "9876543210", email: "a@b.in" },
