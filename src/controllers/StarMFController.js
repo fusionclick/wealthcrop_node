@@ -33,6 +33,8 @@ const {
   netUnits,
   swpOverValue,
 } = require("../mf/xsp");
+// Client 2026-12-08 — the refusals an investor with a completed profile may knowingly override.
+const RISK_MISMATCH = new Set(["risk_level_unsuitable", "risk_category_unsuitable"]);
 const { checkSuitability, checkDisclaimers, investorProfileOf, RISK_POLICY, DISCLAIMERS, REQUIRED_ACKS, requiredAcks, LEGAL_ENTITY, DISTRIBUTOR_ARN } = require("../mf/suitability");
 
 // AMFI compliance spec §1.B and §2. The version is what the consent log stores, so it is
@@ -1079,8 +1081,12 @@ class StarMFController {
     // every order path already funnels through, so a compliance change takes effect within
     // the cache TTL and no caller has to remember to load it.
     const suitable = suitability ? checkSuitability(req.investor, scheme, await getRiskPolicy()) : { ok: true };
-    if (!suitable.ok) {
-      return { status: "error", code: suitable.code, message: suitable.message };
+    // Client 2026-12-08 — a fund above a COMPLETED risk profile is the investor's call: the
+    // checkout shows the risk popup, and "Skip & Continue" resends with risk_mismatch_ack,
+    // which logConsents records. A missing profile and a Direct plan stay hard refusals.
+    req.riskMismatch = !suitable.ok && RISK_MISMATCH.has(suitable.code) && (req.body?.data || req.body || {}).risk_mismatch_ack === true;
+    if (!suitable.ok && !req.riskMismatch) {
+      return { status: "error", code: suitable.code, message: suitable.message, risk: scheme.risk || null };
     }
     // SRS §4 — a transaction at or above the configured amount is held for authorisation.
     // It belongs in this gate, not on Laravel's order row: that row is written after BSE
@@ -1131,7 +1137,8 @@ class StarMFController {
       // rather than a version number nothing stands behind.
       { type: "regular_plan_commission", order_id: orderId, commission_version: cachedDistributor().commission_version || null },
       { type: "scheme_documents", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] },
-    ].filter((c) => c.type === "execution_only" || c.type === "rm_assisted" || asked.includes(c.type)));
+      ...(req.riskMismatch ? [{ type: "risk_mismatch", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] }] : []),
+    ].filter((c) => c.type === "execution_only" || c.type === "rm_assisted" || c.type === "risk_mismatch" || asked.includes(c.type)));
   }
 
   /**
