@@ -52,7 +52,7 @@ test("the gate honours the policy it is handed", () => {
   assert.strictEqual(res.code, "risk_level_unsuitable");
 });
 
-test("no profile is still a hard block, whatever the policy says", () => {
+test("no profile is never judged suitable, whatever the policy says", () => {
   const res = checkSuitability({}, moderateFund, { conservative: 6, moderate: 6, aggressive: 6 });
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.code, "risk_profile_missing");

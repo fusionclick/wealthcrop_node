@@ -37,7 +37,7 @@ describe("investor risk profile", () => {
 // ── ticket 24: gating the order ──────────────────────────────────────────────────────
 
 describe("ticket 24: risk-based order gating", () => {
-  it("no risk profile blocks the order outright", () => {
+  it("no risk profile is reported as such (the order gate then treats it as self-selected)", () => {
     const v = checkSuitability({}, { risk: "Low", category: "Debt" });
     assert.equal(v.ok, false);
     assert.equal(v.code, "risk_profile_missing");

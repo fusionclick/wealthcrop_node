@@ -44,8 +44,18 @@ describe("risk mismatch acknowledgement in gateOrder", () => {
     assert.deepEqual(sent.find((c) => c.type === "risk_mismatch")?.scheme_codes, ["007-DR"]);
   });
 
-  it("the ack never overrides a missing risk profile", async () => {
-    const out = await controller.gateOrder(req(null, { risk_mismatch_ack: true }), {});
-    assert.equal(out.code, "risk_profile_missing");
+  it("client 2026-12-09: a missing risk profile goes through as a self-selected order, and the trail says so", async () => {
+    sent.length = 0;
+    const out = await controller.gateOrder(req(null), {});
+    assert.equal(out, null);
+    assert.deepEqual(sent.find((c) => c.type === "self_selected")?.scheme_codes, ["007-DR"]);
+    assert.equal(sent.some((c) => c.type === "risk_mismatch"), false);
+  });
+
+  it("a Direct plan is still refused, profile or not", async () => {
+    controller.schemeWithRisk = async () => ({ ...THEMATIC, plan: "direct" });
+    const out = await controller.gateOrder(req(null), {});
+    controller.schemeWithRisk = async () => THEMATIC;
+    assert.equal(out.code, "direct_plan_not_offered");
   });
 });

@@ -433,13 +433,12 @@ describe("order path end to end", () => {
     assert.equal(sent, null);
   });
 
-  it("ticket 24: an investor with no risk profile cannot buy", async () => {
+  it("client 2026-12-09: an investor with no risk profile can buy (a self-selected order)", async () => {
     investorResponse = okInvestor({ riskProfile: null });
     sent = null;
     const r = await post("/purchaseNewOrder", buy());
-    assert.equal(r.status, 403);
-    assert.equal(r.body.code, "risk_profile_missing");
-    assert.equal(sent, null);
+    assert.notEqual(r.body.code, "risk_profile_missing");
+    assert.ok(sent, "the order reached BSE");
     investorResponse = okInvestor();
   });
 
@@ -456,11 +455,11 @@ describe("order path end to end", () => {
   it("ticket 24: a switch is gated on the fund it buys INTO, not the one it sells", async () => {
     // Otherwise type:"sw" is the way around the whole gate: sell a debt fund, land in a
     // small cap, never asked a question.
-    investorResponse = okInvestor({ riskProfile: null });
+    investorResponse = okInvestor({ riskProfile: { profile: "Conservative" } });
     sent = null;
     const r = await post("/purchaseNewOrder", swap());
     assert.equal(r.status, 403);
-    assert.equal(r.body.code, "risk_profile_missing");
+    assert.match(r.body.code, /risk_(level|category)_unsuitable/);
     assert.equal(sent, null, "BSE was called for an ungated switch");
     investorResponse = okInvestor();
   });

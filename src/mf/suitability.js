@@ -58,8 +58,8 @@ const ALWAYS_SUITABLE = /debt|liquid|overnight|money\s*market|gilt/i;
  * @param scheme    the mapped scheme row (risk, category, subType)
  * @returns {{ok: true} | {ok: false, code: string, message: string}}
  *
- * Fail-closed on the investor, fail-open on the scheme. A missing profile is a hard block —
- * regulation requires one before the order, and the investor can fix it in a minute. A
+ * Fail-open on the scheme. A missing profile is reported (risk_profile_missing) but since
+ * client 2026-12-09 the order gate lets it through as a self-selected order. A
  * missing SEBI risk level is not: the enrichment source is rate-limited and fail-open, so
  * blocking on it would stop honest orders for a reason the investor cannot act on. Where
  * the level is unknown the category overrides still apply, and if those say nothing either

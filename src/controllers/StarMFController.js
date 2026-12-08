@@ -1083,9 +1083,12 @@ class StarMFController {
     const suitable = suitability ? checkSuitability(req.investor, scheme, await getRiskPolicy()) : { ok: true };
     // Client 2026-12-08 — a fund above a COMPLETED risk profile is the investor's call: the
     // checkout shows the risk popup, and "Skip & Continue" resends with risk_mismatch_ack,
-    // which logConsents records. A missing profile and a Direct plan stay hard refusals.
+    // which logConsents records. A Direct plan stays a hard refusal.
     req.riskMismatch = !suitable.ok && RISK_MISMATCH.has(suitable.code) && (req.body?.data || req.body || {}).risk_mismatch_ack === true;
-    if (!suitable.ok && !req.riskMismatch) {
+    // Client 2026-12-09 (order-checkout mockup v2) — no risk profile is a self-selected order,
+    // not a refusal: it goes through and logConsents records `self_selected`.
+    req.selfSelected = !suitable.ok && suitable.code === "risk_profile_missing";
+    if (!suitable.ok && !req.riskMismatch && !req.selfSelected) {
       return { status: "error", code: suitable.code, message: suitable.message, risk: scheme.risk || null };
     }
     // SRS §4 — a transaction at or above the configured amount is held for authorisation.
@@ -1138,7 +1141,8 @@ class StarMFController {
       { type: "regular_plan_commission", order_id: orderId, commission_version: cachedDistributor().commission_version || null },
       { type: "scheme_documents", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] },
       ...(req.riskMismatch ? [{ type: "risk_mismatch", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] }] : []),
-    ].filter((c) => c.type === "execution_only" || c.type === "rm_assisted" || c.type === "risk_mismatch" || asked.includes(c.type)));
+      ...(req.selfSelected ? [{ type: "self_selected", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] }] : []),
+    ].filter((c) => ["execution_only", "rm_assisted", "risk_mismatch", "self_selected"].includes(c.type) || asked.includes(c.type)));
   }
 
   /**
