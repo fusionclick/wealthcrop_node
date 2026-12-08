@@ -243,6 +243,7 @@ describe("Audit #34: no invented legal entity", () => {
     const { identityLine } = require("../src/mf/distributor");
     assert.equal(identityLine("", "ARN-1"), "");
     assert.equal(identityLine("X Ltd", ""), "");
-    assert.equal(identityLine("X Ltd", "ARN-1"), "X Ltd | AMFI-registered Mutual Fund Distributor | ARN: ARN-1");
+    assert.equal(identityLine("X Ltd", "ARN-1"), "X Ltd | AMFI-registered Mutual Fund Distributor | ARN-1");
+    assert.equal(identityLine("X Ltd", "297008"), "X Ltd | AMFI-registered Mutual Fund Distributor | ARN-297008");
   });
 });

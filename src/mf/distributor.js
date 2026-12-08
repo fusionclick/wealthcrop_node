@@ -41,7 +41,8 @@ FALLBACK.line = identityLine(FALLBACK.legal_entity, FALLBACK.arn);
 // Built here rather than trusted from the wire, and only when BOTH halves exist: half a line
 // ("… | ARN: " or " | AMFI-registered …") is a false claim, an absent one is merely missing.
 function identityLine(entity, arn) {
-  return entity && arn ? `${entity} | AMFI-registered Mutual Fund Distributor | ARN: ${arn}` : "";
+  // ponytail: the stored ARN already reads "ARN-…"; a bare number gets the prefix, never "ARN: ARN-".
+  return entity && arn ? `${entity} | AMFI-registered Mutual Fund Distributor | ${/^ARN/.test(arn) ? arn : `ARN-${arn}`}` : "";
 }
 
 /** [{ euin, name }] with a well-formed EUIN, whatever shape the panel sent. */

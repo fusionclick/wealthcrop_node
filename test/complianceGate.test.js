@@ -121,7 +121,7 @@ describe("Audit #33: the consent matrix, as the order path writes it", () => {
     assert.deepEqual(body.data.rms, [RM]);
     assert.match(body.data.disclaimers.rm_assisted, /Example Distributors Pvt Ltd/);
     assert.match(body.data.disclaimers.execution_only, /Example Distributors Pvt Ltd/);
-    assert.equal(body.data.distributor.line, "Example Distributors Pvt Ltd | AMFI-registered Mutual Fund Distributor | ARN: ARN-000001");
+    assert.equal(body.data.distributor.line, "Example Distributors Pvt Ltd | AMFI-registered Mutual Fund Distributor | ARN-000001");
     // Audit #32: the link is always there; this says the rates behind it are not published.
     assert.equal(body.data.commission_published, false);
   });
