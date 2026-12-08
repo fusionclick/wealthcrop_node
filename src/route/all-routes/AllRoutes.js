@@ -113,13 +113,23 @@ router.post("/scheme-compare", StarMFController.compareSchemes);
 router.post("/getNavMasterList", StarMFController.getNavMasterList);
 router.post("/getSchemeReturns", StarMFController.getSchemeReturns);
 // Client 2026-12-06 — NFOs from BSE's scheme master; public, like the NFO page.
+// Owner 2026-12-08 — plus NSE's master (the live one; BSE's is the demo snapshot). BSE's row
+// wins on the same ISIN. NSE's download is cached 6h; a cold one never holds the page past 4s
+// (it keeps warming), and NSE down or unreachable (any dev machine) just means BSE's alone.
 router.get("/nfos", async (req, res) => {
+  const { nseMaster, nseNfos } = require("../../mf/nseOrders");
+  const nse = Promise.race([nseMaster().then(nseNfos), new Promise((r) => setTimeout(r, 4000, []))]).catch((err) => {
+    console.warn("[mf] nse nfos failed:", err.message);
+    return [];
+  });
+  let bse = [];
   try {
-    res.json({ status: "success", data: await require("../../mf/catalogue").getNfos(StarMFController) });
+    bse = await require("../../mf/catalogue").getNfos(StarMFController);
   } catch (err) {
     console.warn("[mf] nfos failed:", err.message);
-    res.json({ status: "success", data: [] });
   }
+  const taken = new Set(bse.map((n) => n.scheme_isin).filter(Boolean));
+  res.json({ status: "success", data: [...bse, ...(await nse).filter((n) => !taken.has(n.scheme_isin))] });
 });
 
 // QA B3 — NSE NMF II: the investor's NSE UCC and mandate (the fallback exchange's prerequisites).

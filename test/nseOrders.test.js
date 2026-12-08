@@ -21,6 +21,26 @@ test("a BSE scheme is found on NSE by ISIN; plain code over -L1; closed for purc
   assert.equal(n.pickScheme(rows, "INF000S01AA1", "r").code, "SHUT-GR");
 });
 
+test("NFOs: settlement MF rows, open..close from start/maturity date, regular growth only", () => {
+  // Columns and rows as on the live master, 2026-12-08 (trimmed to the ones parseMaster reads).
+  const H = "SCHEME CODE|ISIN|AMC CODE|SCHEME TYPE|SCHEME NAME|PURCHASE ALLOWED|NEW PURCHASE MIN AMOUNT|SETTLEMENT TYPE|SCHEME START DATE|MATURITY DATE";
+  const rows = n.parseMaster([
+    H,
+    "172DARG-GR|INF2JJD01227|ABAKKUS_MF|EQUITY|ABAKKUS DYNAMIC ASSET ALLOCATION FUND - REGULAR GROWTH|Y|500|MF|08-12-2026|22-12-2026",
+    "B1494A-DP|INF209KC1AA9|BIRLASUNLIFEMUTUALFUND_MF|DEBT|ADITYA BIRLA SUN LIFE FMP-SERIES VD -REGULAR IDCW PAYOUT|Y|1000|MF|01-12-2026|08-12-2026",
+    "X-DIR|INF000D01AA1|AMC_MF|EQUITY|SOME FUND - DIRECT GROWTH|Y|500|MF|08-12-2026|22-12-2026",
+    "AXFNNGP-GR|INF846KA1622|AXISMUTUALFUND_MF|EQUITY|AXIS NIFTY EV INDEX FUND REGULAR GROWTH|Y|100|T2|16-10-2026|30-10-2099",
+    "Y-OPEN|INF000Y01AA1|AMC_MF|EQUITY|OPEN ENDED BUT MF - REGULAR GROWTH|Y|100|MF|16-10-2026|30-10-2099",
+  ].join("\n"));
+  assert.deepEqual(n.nseNfos(rows), [
+    {
+      id: "nse:172DARG-GR", source: "nse", scheme_name: "ABAKKUS DYNAMIC ASSET ALLOCATION FUND - REGULAR GROWTH", amc: "ABAKKUS",
+      category: "Equity", sub_category: null, risk: null, open_date: "2026-12-08", close_date: "2026-12-22",
+      min_investment: 500, min_sip: null, scheme_bse_code: null, scheme_isin: "INF2JJD01227", sid_url: null,
+    },
+  ]);
+});
+
 test("purchase payload matches the spec sample's keys; execution-only declares N with no EUIN", () => {
   const p = n.orderPayload(
     { type: "p", amount: 5000, phys_or_demat: "P", mem_ord_ref_id: "ref-1", mobnum: "9876543210", email: "a@b.in" },

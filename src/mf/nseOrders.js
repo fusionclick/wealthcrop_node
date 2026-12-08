@@ -31,12 +31,57 @@ function parseMaster(text) {
   const lines = String(text || "").split(/\r?\n/).filter(Boolean);
   const head = (lines.shift() || "").split("|").map((h) => h.trim().toUpperCase());
   const col = (name) => head.indexOf(name);
-  const at = { code: col("SCHEME CODE"), isin: col("ISIN"), amc: col("AMC CODE"), name: col("SCHEME NAME"), buy: col("PURCHASE ALLOWED"), sell: col("REDEMPTION ALLOWED") };
+  const at = {
+    code: col("SCHEME CODE"), isin: col("ISIN"), amc: col("AMC CODE"), name: col("SCHEME NAME"), buy: col("PURCHASE ALLOWED"), sell: col("REDEMPTION ALLOWED"),
+    type: col("SCHEME TYPE"), min: col("NEW PURCHASE MIN AMOUNT"), settle: col("SETTLEMENT TYPE"), start: col("SCHEME START DATE"), end: col("MATURITY DATE"),
+  };
   if (at.code < 0 || at.isin < 0) throw new NseError("NSE scheme master has no SCHEME CODE / ISIN column");
   return lines.map((l) => {
     const c = l.split("|");
-    return { code: s(c[at.code]), isin: s(c[at.isin]).toUpperCase(), amc: s(c[at.amc]), name: s(c[at.name]), buy: s(c[at.buy]) === "Y", sell: s(c[at.sell]) === "Y" };
+    return {
+      code: s(c[at.code]), isin: s(c[at.isin]).toUpperCase(), amc: s(c[at.amc]), name: s(c[at.name]), buy: s(c[at.buy]) === "Y", sell: s(c[at.sell]) === "Y",
+      type: s(c[at.type]), min: Number(c[at.min]) || null, settle: s(c[at.settle]), start: s(c[at.start]), end: s(c[at.end]),
+    };
   });
+}
+
+// ── NFOs ──────────────────────────────────────────────────────────────────────────────────
+// Read off the live master 2026-12-08: an NFO is a row with SETTLEMENT TYPE "MF" (184 of
+// 13,939), whose SCHEME START DATE / MATURITY DATE are the offer's open / close dates
+// (DD-MM-YYYY), e.g. Abakkus Dynamic Asset Allocation 08-12-2026 .. 22-12-2026. Same shape as
+// BSE's NFO rows (scheme.js nfoFromRow); regular growth only, like BSE's.
+const isoDay = (v) => {
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(s(v));
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+};
+const titleWord = (v) => s(v).charAt(0) + s(v).slice(1).toLowerCase();
+
+function nseNfos(rows) {
+  const out = [];
+  for (const r of rows || []) {
+    if (r.settle !== "MF" || /\bDIRECT\b|IDCW|DIVIDEND/i.test(r.name)) continue;
+    const open = isoDay(r.start);
+    const close = isoDay(r.end);
+    // An open-ended scheme's MATURITY DATE is 2099: that is not an offer window.
+    if (!open || !close || close < open || Date.parse(close) - Date.parse(open) > 90 * 86400000) continue;
+    out.push({
+      id: `nse:${r.code}`,
+      source: "nse",
+      scheme_name: r.name,
+      amc: r.amc.replace(/_MF$/, ""),
+      category: titleWord(r.type) || null,
+      sub_category: null,
+      risk: null,
+      open_date: open,
+      close_date: close,
+      min_investment: r.min,
+      min_sip: null,
+      scheme_bse_code: null,
+      scheme_isin: r.isin,
+      sid_url: null,
+    });
+  }
+  return out;
 }
 
 async function nseMaster({ post = nsePost, now = Date.now() } = {}) {
@@ -345,6 +390,7 @@ const bseNeverConnected = (error) => !error?.response && NEVER_CONNECTED.has(Str
 
 module.exports = {
   nseMaster,
+  nseNfos,
   parseMaster,
   pickScheme,
   orderPayload,
