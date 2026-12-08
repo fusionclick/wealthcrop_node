@@ -39,6 +39,9 @@ const BASE = process.env.MF_ENRICH_URL || "https://api.kuvera.in/mf/api/v5/fund_
 const ENABLED = process.env.MF_ENRICH !== "0";
 const TTL_MS = 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 6 * 60 * 60 * 1000;
+// A timeout / 429 / 5xx is not "the feed has no such scheme". Short, so the warm pass's
+// retry sweep (and the next page view) asks again instead of blanking the fund for 6h.
+const ERROR_TTL_MS = 10 * 60 * 1000;
 const CONCURRENCY = Number(process.env.MF_ENRICH_CONCURRENCY) || 6;
 const TIMEOUT_MS = Number(process.env.MF_ENRICH_TIMEOUT_MS) || 6000;
 // Verified against published figures — see the note above. Divide the raw value by this to
@@ -174,8 +177,8 @@ function pump() {
 }
 
 function schedule(fn) {
-  return new Promise((resolve) => {
-    queue.push(() => fn().then(resolve, () => resolve(null)));
+  return new Promise((resolve, reject) => {
+    queue.push(() => fn().then(resolve, reject));
     pump();
   });
 }
@@ -203,7 +206,7 @@ async function getEnrichment(bseCode) {
     .catch((err) => {
       // Negative-cache the failure too, otherwise an outage turns every page load into
       // another 20 doomed requests.
-      cache.set(code, { data: null, exp: Date.now() + MISS_TTL_MS });
+      cache.set(code, { data: null, exp: Date.now() + ERROR_TTL_MS });
       if (!getEnrichment.warned) {
         console.warn("[mf] scheme enrichment unavailable:", err.message);
         getEnrichment.warned = true;
@@ -322,15 +325,21 @@ async function warmEnrichment(rows = [], { rate = WARM_RATE } = {}) {
   const gap = Math.max(0, Math.floor(1000 / Math.max(1, rate)));
 
   try {
-    for (const row of rows) {
-      if (applyCached(row)) {
-        reused++;
-        continue;
+    // Second sweep: only codes whose cache entry has expired by then — the ERROR_TTL_MS
+    // failures of the first sweep. Genuine misses (6h) and hits are skipped without a request.
+    for (let sweep = 0; sweep < 2; sweep++) {
+      for (const row of rows) {
+        if (applyCached(row)) {
+          if (!sweep) reused++;
+          continue;
+        }
+        const hit = cache.get(String(row.scheme_bse_code || "").trim());
+        if (hit && Date.now() < hit.exp) continue;
+        await getEnrichment(row.scheme_bse_code);
+        applyCached(row);
+        fetched++;
+        if (gap) await new Promise((r) => setTimeout(r, gap).unref?.());
       }
-      await getEnrichment(row.scheme_bse_code);
-      applyCached(row);
-      fetched++;
-      if (gap) await new Promise((r) => setTimeout(r, gap).unref?.());
     }
     const stats = enrichmentStats();
     console.log(
