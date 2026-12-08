@@ -94,6 +94,9 @@ function parseNavSchemes(text = "") {
     if (!isin) continue;
 
     const wide = f.length >= 8;
+    // AD28 — the banner is "Open Ended Schemes(Equity Scheme - Large Cap Fund)"; mapScheme wants
+    // category "Equity" and sub-category "Large Cap", or every AMFI row reads as one long label.
+    const banner = /\((\w+) Scheme - (.+?)(?: Fund)?\)\s*$/.exec(category);
     out.push({
       scheme_name: String(f[3] || "").trim(),
       scheme_isin: isin,
@@ -101,7 +104,8 @@ function parseNavSchemes(text = "") {
       nav,
       nav_date: f[f.length - 1].trim() || null,
       scheme_amc_name: amc,
-      scheme_category: category,
+      scheme_category: banner ? banner[1] : category,
+      scheme_sub_category: banner ? banner[2].trim() : null,
       scheme_plan: wide ? String(f[4] || "").trim() : null,
       scheme_option: wide ? String(f[5] || "").trim() : null,
     });

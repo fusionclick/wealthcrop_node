@@ -199,7 +199,10 @@ describe("amfi catalogue fallback", () => {
     assert.equal(rows.length, 1, "a zero NAV is not a priced scheme");
     assert.equal(rows[0].scheme_name, "Axis Bluechip Fund");
     assert.equal(rows[0].scheme_amc_name, "Axis Mutual Fund");
-    assert.match(rows[0].scheme_category, /Large Cap/);
+    // AD28 — the AMFI banner splits into category + sub, so the AUM page groups it.
+    assert.equal(rows[0].scheme_category, "Equity");
+    assert.equal(rows[0].scheme_sub_category, "Large Cap");
+    assert.equal(require("../src/mf/scheme").mapScheme(rows[0]).subType, "Equity • Large Cap");
     assert.equal(rows[0].nav, 30.3228);
   });
 
