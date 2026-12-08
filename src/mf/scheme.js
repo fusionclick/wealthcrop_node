@@ -904,6 +904,8 @@ function parseListQuery(body = {}) {
   const minAum = numOrNull(body.minAum ?? src.minAum);
   const maxAum = numOrNull(body.maxAum ?? src.maxAum);
   const minReturn = numOrNull(body.minReturn ?? src.minReturn);
+  // Star rating floor (1-5): "4" = 4 stars and up.
+  const minRating = numOrNull(body.minRating ?? src.minRating);
   const returnPeriod = String(body.returnPeriod || src.returnPeriod || "1Y").trim().toUpperCase();
   const sort = String(body.sort || src.sort || "").trim().toLowerCase();
   const order = String(body.order || src.order || "desc").trim().toLowerCase() === "asc" ? "asc" : "desc";
@@ -931,6 +933,7 @@ function parseListQuery(body = {}) {
     minAum,
     maxAum,
     minReturn,
+    minRating,
     returnPeriod,
     sort,
     order,
@@ -1034,6 +1037,7 @@ function listCacheKey(q = {}, limits = null) {
     q.minAum,
     q.maxAum,
     q.minReturn,
+    q.minRating,
     q.returnPeriod,
     q.sort,
     q.order,

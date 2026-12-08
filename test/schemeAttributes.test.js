@@ -304,6 +304,18 @@ describe("catalogue filtering and ranking (ticket 11)", () => {
     assert.deepEqual(asc, ["B", "C", "A", "D"], "D has no 1Y return, so it stays last either way");
   });
 
+  it("several sub-categories match any of them", () => {
+    const two = [row({ name: "F", subType: "Equity • Flexi Cap" }), row({ name: "G", subType: "Equity • Small Cap" }), row({ name: "H", subType: "Debt • Liquid" })];
+    assert.deepEqual(query(two, { subCategory: "Flexi Cap,Small Cap", length: 50 }).lists.map((f) => f.name), ["F", "G"]);
+    assert.deepEqual(query(two, { subCategory: "Small Cap", length: 50 }).lists.map((f) => f.name), ["G"]);
+  });
+
+  it("a star floor keeps rated funds at or above it; an unrated fund drops out", () => {
+    const withUnrated = [...list, row({ name: "E", fundRating: null })];
+    assert.deepEqual(query(withUnrated, { minRating: 5, length: 50 }).lists.map((f) => f.name), ["A"]);
+    assert.deepEqual(query(withUnrated, { minRating: 4, length: 50 }).lists.map((f) => f.name), ["A", "B", "C", "D"]);
+  });
+
   it("paginates the ranked set, not the page", () => {
     const page = query(list, { sort: "age", order: "desc", start: 1, length: 2 });
     assert.deepEqual(page.lists.map((f) => f.name), ["B", "C"]);

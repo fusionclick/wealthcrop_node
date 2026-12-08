@@ -429,6 +429,7 @@ function query(
     minAum = null,
     maxAum = null,
     minReturn = null,
+    minRating = null,
     returnPeriod = "1Y",
     sort = "",
     order = "desc",
@@ -466,8 +467,9 @@ function query(
   // Audit #11 — the catalogue's own classification, exactly as `facets` offers it.
   const cat = String(schemeCategory || "").trim().toLowerCase();
   if (cat) rows = rows.filter((f) => String(f.category || "").toLowerCase() === cat);
-  const sub = String(subCategory || "").trim().toLowerCase();
-  if (sub) rows = rows.filter((f) => String(subCategoryOf(f) || "").toLowerCase() === sub);
+  // Several sub-categories (comma-separated) = ANY of them. No facet name has a comma.
+  const subs = csv(subCategory).map((s) => s.toLowerCase());
+  if (subs.length) rows = rows.filter((f) => subs.includes(String(subCategoryOf(f) || "").toLowerCase()));
   if (plan) rows = rows.filter((f) => String(f.plan || "").toLowerCase() === plan);
   if (sip in YESNO) rows = rows.filter((f) => f.sip_allowed === YESNO[sip]);
   if (mode === "physical") rows = rows.filter((f) => f.holding_modes?.physical === true);
@@ -493,6 +495,9 @@ function query(
     const key = String(returnPeriod || "1Y").toUpperCase();
     rows = rows.filter((f) => f.returns?.[key] != null && f.returns[key] >= minReturn);
   }
+
+  // An unrated fund drops out of a rating floor, like a fund with no size or return above.
+  if (minRating != null) rows = rows.filter((f) => f.fundRating != null && f.fundRating >= minRating);
 
   const q = String(search || "").trim().toLowerCase();
   if (q) {
