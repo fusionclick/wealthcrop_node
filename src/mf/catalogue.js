@@ -1,5 +1,40 @@
 const { mapScheme, isTransactable, matchesCategory, subCategoryOf, nfoFromRow } = require("./scheme");
-const { getAmfiNavs } = require("./amfiNav");
+const { getAmfiNavs, navsOn } = require("./amfiNav");
+
+const yearsAgo = (n) => {
+  const d = new Date();
+  d.setUTCFullYear(d.getUTCFullYear() - n);
+  return d.toISOString().slice(0, 10);
+};
+
+/**
+ * 10Y / custom-period return per ISIN, from AMFI NAVs on the two dates: CAGR over a year or
+ * more, absolute under one (how SEBI-format factsheets quote it). NAV-to-NAV, so an IDCW
+ * option's paid-out dividends are not added back. `pending` while AMFI's history is still
+ * downloading (navsOn); null when no 10Y/custom period is asked for.
+ */
+function periodReturns(q, amfi) {
+  const key = q.returnPeriod === "10Y" || q.sort === "returns_10y" ? "10Y" : q.returnPeriod === "CUSTOM" ? "CUSTOM" : null;
+  if (!key) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const from = key === "10Y" ? yearsAgo(10) : q.returnFrom;
+  const to = key === "10Y" || !q.returnTo || q.returnTo > today ? today : q.returnTo;
+  if (!from || from >= to) return { pending: false, value: () => null };
+  const start = navsOn(from);
+  const end = to === today ? Object.fromEntries(Object.entries(amfi).map(([k, v]) => [k, v.nav])) : navsOn(to);
+  if (!start || !end) return { pending: true, value: () => null };
+  const years = (Date.parse(to) - Date.parse(from)) / (365.25 * 86400000);
+  return {
+    pending: false,
+    value: (isin) => {
+      const a = start[String(isin || "").toUpperCase()];
+      const b = end[String(isin || "").toUpperCase()];
+      if (!(a > 0 && b > 0)) return null;
+      const r = years >= 1 ? (Math.pow(b / a, 1 / years) - 1) * 100 : (b / a - 1) * 100;
+      return Math.round(r * 100) / 100;
+    },
+  };
+}
 const { navFor, navDateFor } = require("./navStore");
 const { getHidden, isHidden } = require("./hidden");
 const { getCategories, categoryOf } = require("./categories");
@@ -159,6 +194,7 @@ async function getMaster(controller) {
         // the FILTERS read them off the index row. Re-attach whatever is already cached
         // the moment a rebuild lands, then let the warmer fill the rest in the background.
         for (const row of master.list) applyCached(row);
+        navsOn(yearsAgo(10)); // 10Y returns' start NAVs: a ~2 minute download, start it now
         warmEnrichment(master.list).catch((err) => console.warn("[mf] enrichment warm failed:", err.message));
         return master;
       })
@@ -300,7 +336,9 @@ async function getCatalogue(controller, q = {}) {
   // often than the master index, so it must not be baked into it.
   const cats = await getCategories();
   // BSE master rows have no NAV; attach AMFI prices before ranking and slicing the page.
-  const ranked = q.sort === "nav" ? priced.map((item) => ({ ...item, nav: navOf(item) })) : priced;
+  let ranked = q.sort === "nav" ? priced.map((item) => ({ ...item, nav: navOf(item) })) : priced;
+  const period = periodReturns(q, amfi);
+  if (period) ranked = ranked.map((item) => ({ ...item, periodReturn: period.value(item.scheme_isin) }));
   const { total, lists } = query(ranked, { ...q, start, length });
   // Enrichment for the rows actually being returned: the warm pass fills the index in the
   // background, this makes sure the 20 rows on screen are not waiting for it.
@@ -317,6 +355,7 @@ async function getCatalogue(controller, q = {}) {
   return {
     list,
     total,
+    returnsPending: period?.pending === true,
     enrichment: enrichmentStats(),
     facets: facetsOf(index.list),
     unpriced: shown.length - priced.length,
@@ -381,6 +420,9 @@ const SORTS = {
   returns_1y: (f) => f.returns?.["1Y"],
   returns_3y: (f) => f.returns?.["3Y"],
   returns_5y: (f) => f.returns?.["5Y"],
+  // Computed per request from AMFI NAV history (periodReturns), not on the index row.
+  returns_10y: (f) => f.periodReturn,
+  returns_custom: (f) => f.periodReturn,
   age: (f) => f.ageYears,
   // Ticket 11 — rank by fund size. Already ₹ crore; normalised in kuvera.js.
   aum: (f) => f.aum,
@@ -493,7 +535,8 @@ function query(
   if (maxAum != null) rows = rows.filter((f) => f.aum != null && f.aum <= maxAum);
   if (minReturn != null) {
     const key = String(returnPeriod || "1Y").toUpperCase();
-    rows = rows.filter((f) => f.returns?.[key] != null && f.returns[key] >= minReturn);
+    const ret = (f) => (key === "10Y" || key === "CUSTOM" ? f.periodReturn : f.returns?.[key]);
+    rows = rows.filter((f) => ret(f) != null && ret(f) >= minReturn);
   }
 
   // An unrated fund drops out of a rating floor, like a fund with no size or return above.

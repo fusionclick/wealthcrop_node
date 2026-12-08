@@ -2438,7 +2438,7 @@ class StarMFController {
       // hai — `total` filter ke baad ki ginti hai, is liye frontend ka page count sach
       // bolta hai. Yahan dobara query() nahi: wo page ko dobara filter kar ke total
       // aur rows ko alag kar deta tha.
-      const { list: pageRows, total, priced, fetched, unpriced, fields, sample, warming, enrichment, facets } = await getCatalogue(this, q);
+      const { list: pageRows, total, priced, fetched, unpriced, fields, sample, warming, enrichment, facets, returnsPending } = await getCatalogue(this, q);
 
       // The page rows are a fresh ARRAY but THE SAME OBJECTS as the process-wide master
       // index (catalogue.js: `rows.slice(...)`), and applyFloor writes in place. Flooring
@@ -2480,6 +2480,8 @@ class StarMFController {
           // own row count, not the catalogue's. Dropping this flag was what let the
           // warm-up page look like an authoritative answer.
           warming: warming === true,
+          // 10Y / custom-period returns still downloading from AMFI (~2 min): poll again.
+          returnsPending: returnsPending === true,
           // Audit #11 — the Category → Sub-category filter's options, in the catalogue's words.
           facets: facets || [],
           lists,
@@ -2488,7 +2490,7 @@ class StarMFController {
       // A warm-up page must not be cached — 5 minutes normally, and up to 24h as
       // stale-if-error. Caching it would keep serving a 20-row "whole catalogue" long
       // after the real index had landed.
-      if (!warming) setListCache(cacheKey, payload);
+      if (!warming && !returnsPending) setListCache(cacheKey, payload);
       res.json(payload);
     } catch (error) {
       const stale = getListCache(cacheKey, true);

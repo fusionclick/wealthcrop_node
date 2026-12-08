@@ -115,7 +115,7 @@ describe("catalogue", () => {
   it("paginates and parses list query", () => {
     // Ranking/filtering defaults ride along on every parse — they must all be present so
     // listCacheKey can key on them.
-    const noFilters = { amc: "", risk: "", txn: "", minAge: null, maxAge: null, minAum: null, maxAum: null, minReturn: null, minRating: null, returnPeriod: "1Y", sort: "", order: "desc", schemeCategory: "", subCategory: "" };
+    const noFilters = { amc: "", risk: "", txn: "", minAge: null, maxAge: null, minAum: null, maxAum: null, minReturn: null, minRating: null, returnPeriod: "1Y", returnFrom: "", returnTo: "", sort: "", order: "desc", schemeCategory: "", subCategory: "" };
     const q = parseListQuery({ start: 20, length: 10, search: "gold" });
     assert.deepEqual(q, { start: 20, length: 10, search: "gold", category: "", isin: "", scheme_code: "", plan: "", sip: "", mode: "", ...noFilters });
     assert.deepEqual(

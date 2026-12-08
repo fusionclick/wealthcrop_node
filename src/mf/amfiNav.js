@@ -149,4 +149,61 @@ async function amfiCodeForIsin(isin) {
   }
 }
 
-module.exports = { getAmfiNavs, amfiCodeForIsin, parseNavAll, parseNavSchemes, parseNavCodes };
+// ---- NAV of every scheme on a past date (10Y / custom-period returns) ----
+// AMFI's history report covers ALL schemes for a date range, keyed by ISIN. It is slow —
+// measured 2026-12-08: 90s for one day, 120-200s+ for a few days — so a list request never
+// waits on it: navsOn() answers from cache or returns null and starts the download.
+// ponytail: in-memory per-date cache, 20 dates max; a disk cache if restarts make 10Y slow.
+const HISTORY_URL = "https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const amfiDate = (d) => `${String(d.getUTCDate()).padStart(2, "0")}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+const isoOf = (amfi) => {
+  const [dd, mon, yyyy] = String(amfi).split("-");
+  const m = MONTHS.indexOf(mon);
+  return m < 0 ? null : `${yyyy}-${String(m + 1).padStart(2, "0")}-${dd}`;
+};
+
+/** {ISIN: NAV} — each scheme's last NAV on or before `onOrBefore` (YYYY-MM-DD). */
+function parseNavHistory(text = "", onOrBefore = "9999-12-31") {
+  const best = {};
+  for (const line of String(text).split(LINE_BREAK)) {
+    const f = line.split(";");
+    if (f.length < 8) continue;
+    const nav = Number(f[f.length - 2]);
+    const date = isoOf(f[f.length - 1].trim());
+    if (!date || date > onOrBefore || !Number.isFinite(nav) || nav <= 0) continue;
+    for (const raw of [f[f.length - 4], f[f.length - 3]]) {
+      const isin = String(raw || "").trim().toUpperCase();
+      if (isin && isin !== "-" && (!best[isin] || best[isin].date < date)) best[isin] = { nav, date };
+    }
+  }
+  return Object.fromEntries(Object.entries(best).map(([k, v]) => [k, v.nav]));
+}
+
+const dayCache = new Map(); // "YYYY-MM-DD" -> {ISIN: NAV} | Promise
+
+function navsOn(iso) {
+  const hit = dayCache.get(iso);
+  if (hit && !(hit instanceof Promise)) return hit;
+  if (hit) return null;
+  const to = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(to.getTime())) return null;
+  // Four days back, so a weekend plus a holiday still lands on a NAV.
+  const from = new Date(to.getTime() - 3 * 86400000);
+  const p = axios
+    .get(HISTORY_URL, { params: { frmdt: amfiDate(from), todt: amfiDate(to) }, timeout: 300000, responseType: "text" })
+    .then(({ data }) => {
+      const navs = parseNavHistory(data, iso);
+      if (!Object.keys(navs).length) throw new Error("no NAVs in AMFI history");
+      dayCache.set(iso, navs);
+      while (dayCache.size > 20) dayCache.delete(dayCache.keys().next().value);
+    })
+    .catch((err) => {
+      dayCache.delete(iso); // let the next request try again
+      console.warn("[amfi-nav] history", iso, err.message);
+    });
+  dayCache.set(iso, p);
+  return null;
+}
+
+module.exports = { getAmfiNavs, amfiCodeForIsin, parseNavAll, parseNavSchemes, parseNavCodes, parseNavHistory, navsOn };
