@@ -1,5 +1,6 @@
 const axios = require("axios");
 const { configData } = require("../config");
+const { schemeTransactions, mapScheme } = require("./scheme");
 
 /**
  * Audit #11 — "Invest in this basket": one lump sum, split by the basket's own weights, placed
@@ -73,4 +74,43 @@ async function consumeOrderOtp(req, otp) {
   }
 }
 
-module.exports = { splitByWeight, basketPlan, consumeOrderOtp };
+/**
+ * Client 2026-12-08 — what one basket fund accepts: the checkout preview shows it, and
+ * basketSip refuses up front on it. `sip.m` / `sip.q` is null when BSE offers no monthly /
+ * quarterly SIP; `days` empty means BSE published no date list for it (any 1-28 goes).
+ * The house floors never lower the scheme's own minimums.
+ */
+function legRules(scheme, house = {}) {
+  const t = schemeTransactions(scheme || {});
+  const m = mapScheme(scheme || {});
+  const sipFreq = (f) => {
+    const row = (t.sip?.frequencies || []).find(
+      (r) => String(r.frequency || "").trim().toLowerCase().startsWith(f) && r.registrationAllowed !== false
+    );
+    if (!row) return null;
+    return {
+      min: Math.max(Number(row.minAmount ?? t.sip.minAmount) || 0, Number(house.minSip) || 0),
+      days: (row.dates || []).filter((d) => d >= 1 && d <= 28),
+      maxInstallments: Number(row.maxInstallments) || 9999,
+    };
+  };
+  return {
+    minLumpsum: Math.max(Number(m.minLumpsum) || 0, Number(house.minLumpsum) || 0),
+    sip: { allowed: t.sip?.allowed === true, m: sipFreq("m"), q: sipFreq("q") },
+    category: m.subType || m.category || null,
+    payout: m.payout || null,
+    risk: m.risk || null,
+  };
+}
+
+/** Why one leg of a basket SIP cannot be registered as asked, or null. */
+function sipLegRefusal(rules, { amount, freq, day }) {
+  if (!rules.sip.allowed) return "This scheme does not accept SIPs.";
+  const f = rules.sip[freq];
+  if (!f) return `This scheme has no ${freq === "q" ? "quarterly" : "monthly"} SIP.`;
+  if (f.min && amount < f.min) return `Minimum SIP is ₹${f.min}`;
+  if (f.days.length && !f.days.includes(day)) return `This scheme does not take SIPs on day ${day}. It accepts: ${f.days.join(", ")}.`;
+  return null;
+}
+
+module.exports = { splitByWeight, basketPlan, consumeOrderOtp, legRules, sipLegRefusal };

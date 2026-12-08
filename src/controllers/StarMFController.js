@@ -17,7 +17,7 @@ const { kycFromUcc, uccPan, investorPan } = require("../mf/kyc");
 const { pdfLines, parseCas, casHoldings } = require("../mf/cas");
 const { answer: qaAnswer, qaScheme } = require("../mf/qaFixtures");
 const { MODES: MANDATE_MODES, validVpa, buildMandateRegisterPayload, mandateOutcome, recordMandate, storedMandates } = require("../mf/mandate");
-const { splitByWeight, basketPlan, consumeOrderOtp } = require("../mf/basket");
+const { splitByWeight, basketPlan, consumeOrderOtp, legRules, sipLegRefusal } = require("../mf/basket");
 const {
   buildXspRegisterPayload,
   validateSip,
@@ -3512,17 +3512,10 @@ class StarMFController {
         dpc: true,
         email: req.investor?.email || "",
       };
-      const leg = { headers: req.headers, ip: req.ip, investor: req.investor, ucc: req.ucc, body: { data: { orders: [order], acknowledged: input.acknowledged } } };
-      // A throw inside one leg must still answer, not leave the basket hanging with the legs
-      // before it already placed and nobody told.
-      const out = await new Promise((resolve) =>
-        Promise.resolve(
-          this.purchaseNewOrder(leg, {
-            json: (data) => resolve(data),
-            status: (code) => ({ json: (data) => resolve({ ...data, _status: code }) }),
-          })
-        ).catch((e) => resolve({ status: "error", message: `Not placed: ${e.message}`, _status: 500 }))
-      );
+      // Client 2026-12-08 — the basket's risk popup: "Confirm" carries the ack to every leg.
+      const ack = input.risk_mismatch_ack === true ? { risk_mismatch_ack: true } : {};
+      const leg = { headers: req.headers, ip: req.ip, investor: req.investor, ucc: req.ucc, body: { data: { orders: [order], acknowledged: input.acknowledged, ...ack } } };
+      const out = await this.runLeg(this.purchaseNewOrder, leg);
       const id = out?.data?.items?.[0]?.id;
       if (!out?._status && !bseFailure(out) && id != null) {
         await recordOrder(req, {
@@ -3548,6 +3541,132 @@ class StarMFController {
       data: { basket: plan.name || null, legs: results, placed: count("placed"), held: count("held"), refused: count("refused") },
     });
   };
+  /**
+   * One basket leg through a single-fund handler, its answer returned instead of written. A
+   * throw inside one leg must still answer, not leave the basket hanging with the legs before
+   * it already placed and nobody told.
+   */
+  runLeg(handler, leg) {
+    return new Promise((resolve) =>
+      Promise.resolve(
+        handler(leg, {
+          json: (data) => resolve(data),
+          status: (code) => ({ json: (data) => resolve({ ...data, _status: code }) }),
+        })
+      ).catch((e) => resolve({ status: "error", message: `Not placed: ${e.message}`, _status: 500 }))
+    );
+  }
+
+  /**
+   * Client 2026-12-08 — each basket fund's minimums, SIP days and riskometer, in one call, for
+   * the checkout preview (the same rules basketSip refuses on).
+   */
+  basketRules = async (req, res) => {
+    const input = req.body?.data || req.body || {};
+    const plan = await basketPlan(req, input.basket_id);
+    if (!plan) return res.status(404).json({ status: "error", message: "Basket not found." });
+    const house = await getLimits();
+    const legs = await Promise.all(
+      plan.legs.map(async (l) => {
+        const scheme = l.asset_type === "mutual_fund" ? await this.lookupScheme(l.code).catch(() => null) : null;
+        if (!scheme) return { code: l.code, found: false };
+        const rules = legRules(scheme, house);
+        // BSE's master has no riskometer; the enrichment cache does (as on the fund page).
+        const extra = rules.risk ? null : await getEnrichment(l.code).catch(() => null);
+        return { code: l.code, found: true, ...rules, risk: rules.risk || extra?.risk || null };
+      })
+    );
+    return res.json({ status: "success", data: { legs } });
+  };
+
+  /**
+   * Client 2026-12-08 — "Basket SIP": one instalment split by the basket's weights, one SIP
+   * per fund on the same day and frequency. The basketCheckout rules: split from Laravel's
+   * weights, every leg checked up front (SIP open, that frequency, its minimum, the chosen day)
+   * so nothing is half-registered, one OTP spent only after that, and then each leg goes
+   * through /xspRegister itself, so suitability, approval and the consent trail apply per fund.
+   */
+  basketSip = async (req, res) => {
+    const input = req.body?.data || req.body || {};
+    const amount = Number(input.amount);
+    if (!(amount > 0)) return res.status(400).json({ status: "error", message: "Enter the SIP amount." });
+    const freq = String(input.freq || "m");
+    if (freq !== "m" && freq !== "q") return res.status(400).json({ status: "error", message: "Choose monthly or quarterly." });
+    const day = Number(input.txn_date);
+
+    const disclaimed = checkDisclaimers(input, { rms: cachedDistributor().rms });
+    if (!disclaimed.ok) {
+      return res.status(403).json({ status: "error", code: disclaimed.code, message: disclaimed.message, required: disclaimed.required });
+    }
+    const plan = await basketPlan(req, input.basket_id);
+    if (!plan) return res.status(404).json({ status: "error", message: "Basket not found." });
+    if (!plan.legs.length) return res.status(400).json({ status: "error", message: "This basket has no funds in it." });
+    if (plan.legs.some((l) => l.asset_type !== "mutual_fund")) {
+      return res.status(400).json({ status: "error", message: "Only mutual funds can be bought through basket checkout. This basket also holds stocks or ETFs — buy those from their own pages." });
+    }
+
+    // An instalment is whole rupees: split rupees (hundreds of paise), not paise.
+    const shares = splitByWeight(Math.round(amount) / 100, plan.legs.map((l) => l.weight)).map((x) => Math.round(x * 100));
+    const house = await getLimits();
+    const hidden = await getHidden();
+    const legs = [];
+    for (const [i, l] of plan.legs.entries()) {
+      const scheme = await this.lookupScheme(l.code).catch(() => null);
+      const rules = scheme ? legRules(scheme, house) : null;
+      legs.push({
+        code: l.code,
+        name: l.name || mapScheme(scheme || {}).name || l.code,
+        weight: Number(l.weight),
+        amount: shares[i],
+        maxInstallments: rules?.sip[freq]?.maxInstallments || 9999,
+        reason: !scheme
+          ? "Scheme not found or not transactable"
+          : isHidden(hidden, { scheme_bse_code: l.code })
+          ? "This scheme is not available for investment."
+          : sipLegRefusal(rules, { amount: shares[i], freq, day }),
+      });
+    }
+    if (legs.some((l) => l.reason)) {
+      return res.status(400).json({
+        status: "error",
+        code: "basket_leg_refused",
+        message: "Nothing was registered — at least one fund cannot take its share of this SIP.",
+        data: { legs: legs.map(({ maxInstallments, ...l }) => ({ ...l, result: l.reason ? "refused" : "not_placed" })) },
+      });
+    }
+
+    if (!(await consumeOrderOtp(req, input.otp))) {
+      return res.status(403).json({ status: "error", code: "otp_required", message: "Enter the OTP sent to your email to authorise these orders." });
+    }
+
+    const results = [];
+    for (const { maxInstallments, ...l } of legs) {
+      const data = {
+        scheme: l.code,
+        amount: l.amount,
+        freq,
+        txn_date: day,
+        start_date: input.start_date,
+        // No end date = runs until cancelled: the most instalments BSE allows (the SIP page's rule).
+        ...(input.end_date ? { end_date: input.end_date } : { ninstallments: maxInstallments }),
+        acknowledged: input.acknowledged,
+        ...(input.risk_mismatch_ack === true ? { risk_mismatch_ack: true } : {}),
+        ...(Number(input.exch_mandate_id) > 0 ? { exch_mandate_id: Number(input.exch_mandate_id) } : {}),
+      };
+      const out = await this.runLeg(this.xspRegister, { headers: req.headers, ip: req.ip, investor: req.investor, ucc: req.ucc, body: { data } });
+      const d = out?.data || {};
+      const regNo = d.reg_no ?? d.sxp_id ?? d.lists?.[0]?.reg_no ?? d.items?.[0]?.reg_no ?? null;
+      if (!out?._status && !bseFailure(out) && out?.status !== "error") results.push({ ...l, result: "placed", reg_no: regNo });
+      else if (out?.code === "ORDER_APPROVAL_REQUIRED") results.push({ ...l, result: "held", reason: out.message });
+      else results.push({ ...l, result: "refused", reason: out?.message || bseFailure(out) || "Not registered." });
+    }
+    const count = (r) => results.filter((x) => x.result === r).length;
+    return res.json({
+      status: "success",
+      data: { basket: plan.name || null, legs: results, placed: count("placed"), held: count("held"), refused: count("refused") },
+    });
+  };
+
   // BSE payment gateway callback — forwards status to Laravel admin backend
   paymentCallback = async (req, res) => {
     try {

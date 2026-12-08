@@ -18,7 +18,7 @@ router.post('/allocation-review', async (req, res, next) => {
 const auth = [requireInvestor, requireMatchingUcc];
 const exchangeActions = new Set([
   "/v2/add_ucc", "/internal/add_ucc", "/xspRegister", "/pauseXsp", "/cancelXsp", "/topupXsp", "/resumeXsp", "/modifyXsp",
-  "/purchaseNewOrder", "/updatePurchaseOrder", "/cancelPurchaseOrder", "/basketCheckout",
+  "/purchaseNewOrder", "/updatePurchaseOrder", "/cancelPurchaseOrder", "/basketCheckout", "/basketSip",
   "/get-payment-link", "/sendPaymentInfo", "/uploadMis",
   "/nftBankAccountChange", "/nftNomineeChange", "/nftContactChange",
   "/get2FAUccNom", "/get2FAUccElog", "/get2FAVerifyMandateCancel", "/get2FAVerifySxpReg", "/get2FAVerifyOrderCancel",
@@ -85,6 +85,9 @@ router.post("/portfolio-metrics", requireInvestor, require("../../mf/portfolioMe
 router.post("/cancelPurchaseOrder", ...auth, StarMFController.cancelPurchaseOrder);
 // Audit #11 — one lump sum across a basket's funds, each leg through /purchaseNewOrder's gates.
 router.post("/basketCheckout", ...auth, StarMFController.basketCheckout);
+// Client 2026-12-08 — the basket checkout's SIP mode, and the per-fund rules its preview shows.
+router.post("/basketSip", ...auth, StarMFController.basketSip);
+router.post("/basketRules", requireInvestor, StarMFController.basketRules);
 
 // Payments
 router.post("/listPaymentDetail", ...auth, StarMFController.listPaymentDetail);

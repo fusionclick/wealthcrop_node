@@ -527,6 +527,84 @@ describe("Audit #11 — basket checkout", () => {
   });
 });
 
+describe("Client 2026-12-08 — basket SIP and the basket's per-fund rules", () => {
+  const plan = (legs) => ({ id: 3, name: "Mix", legs });
+  const two = [
+    { code: "007G", name: "Fund A", asset_type: "mutual_fund", weight: 60 },
+    { code: "008G", name: "Fund B", asset_type: "mutual_fund", weight: 40 },
+  ];
+  const sipRow = (freq, days, min) => ({
+    scheme_transaction_type: "SIP",
+    ...OPEN,
+    scheme_sxp_frequency: freq,
+    scheme_sxp_frequency_detail: { scheme_sxp_frequency_values: days },
+    scheme_transaction_allowed_options: { scheme_sxp_registration_allowed: true },
+    systematic_transaction_detail: [{ scheme_transaction_amt: { scheme_transaction_min_amt: min }, scheme_sxp_installment_numbers: { scheme_sxp_max_installments: 1200 } }],
+  });
+  before(() => {
+    MASTER["007G"].systematic = [sipRow("Monthly", [25, 5, 10], 1000), sipRow("Quarterly", [5], 3000)];
+    MASTER["008G"].systematic = [sipRow("Monthly", [10, 25], 500)];
+  });
+  after(() => {
+    delete MASTER["007G"].systematic;
+    delete MASTER["008G"].systematic;
+  });
+  const sip = (amount, over = {}) =>
+    post("/basketSip", { data: { basket_id: 3, amount, freq: "m", txn_date: 10, start_date: "2027-01-10", acknowledged: ACKS(), otp: "123456", ...over } });
+
+  it("registers one SIP per fund, split by weight, same day; no end date runs to the scheme's max", async () => {
+    basketPlanBody = plan(two);
+    const r = await sip(5000);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.data.placed, 2);
+    assert.deepEqual(r.body.data.legs.map((l) => l.reg_no), ["NEWSIP1", "NEWSIP1"]);
+    const regs = sent("xspRegister").map((p) => [p.data.scheme ?? p.data.src_scheme, Number(p.data.amount), Number(p.data.ninstallments)]);
+    assert.deepEqual(regs.map((x) => x[1]), [3000, 2000]);
+    assert.deepEqual(regs.map((x) => x[2]), [1200, 1200]);
+  });
+
+  it("an instalment is whole rupees: ₹1,667 at 60/40 is ₹1,000 + ₹667, not ₹1,000.2 + ₹666.8", async () => {
+    basketPlanBody = plan(two);
+    assert.equal((await sip(1667)).status, 200);
+    assert.deepEqual(sent("xspRegister").map((p) => Number(p.data.amount)), [1000, 667]);
+  });
+
+  it("refuses up front, registering nothing and keeping the OTP, on a minimum, a day or a frequency", async () => {
+    basketPlanBody = plan(two);
+    const cases = [
+      [{}, 1500, /Minimum SIP is ₹1000/, 0], // ₹900 against 007G's ₹1,000
+      [{ txn_date: 5, start_date: "2027-01-05" }, 5000, /does not take SIPs on day 5/, 1], // 008G: 10, 25 only
+      [{ freq: "q", txn_date: 5, start_date: "2027-01-05" }, 9000, /no quarterly SIP/, 1],
+    ];
+    for (const [over, amount, why, leg] of cases) {
+      const r = await sip(amount, over);
+      assert.equal(r.status, 400);
+      assert.equal(r.body.code, "basket_leg_refused");
+      assert.match(r.body.data.legs[leg].reason, why);
+    }
+    assert.deepEqual(sent("xspRegister"), []);
+    assert.deepEqual(postsTo("/orders/otp/consume"), []);
+  });
+
+  it("without the OTP or the acknowledgement nothing is registered", async () => {
+    basketPlanBody = plan(two);
+    assert.equal((await sip(5000, { otp: "999999" })).body.code, "otp_required");
+    assert.equal((await sip(5000, { acknowledged: [] })).body.code, "disclaimer_not_acknowledged");
+    assert.deepEqual(sent("xspRegister"), []);
+  });
+
+  it("basketRules: each fund's minimums and SIP days, sorted, per frequency", async () => {
+    basketPlanBody = plan(two);
+    const r = await post("/basketRules", { data: { basket_id: 3 } });
+    assert.equal(r.status, 200);
+    const [a, b] = r.body.data.legs;
+    assert.equal(a.minLumpsum, 5000);
+    assert.deepEqual(a.sip.m, { min: 1000, days: [5, 10, 25], maxInstallments: 1200 });
+    assert.deepEqual(a.sip.q.days, [5]);
+    assert.equal(b.sip.q, null);
+  });
+});
+
 describe("Roadmap 3.3 / QA A9 — an order the RM started, placed after the client's 2FA", () => {
   const rmAcks = () => [...ACKS().filter((k) => k !== "execution_only"), "rm_assisted:E654321"];
   before(async () => {
