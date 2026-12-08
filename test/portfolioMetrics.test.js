@@ -3,7 +3,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 
 const { portfolioSeries, sectorAllocation, portfolioMetrics } = require("../src/mf/portfolioMetrics");
-const { ratiosFromSeries } = require("../src/mf/scheme");
+const { ratiosFromSeries, alphaBeta } = require("../src/mf/scheme");
 
 const DAY = 86400;
 const T0 = Date.parse("2025-01-01T00:00:00Z") / 1000;
@@ -80,6 +80,13 @@ describe("portfolioMetrics", () => {
     // A holding that cannot be priced is reported, not valued at a guess.
     assert.deepEqual(res.skipped, [{ name: "Fixture", reason: "No ISIN to price it by" }]);
     assert.equal(res.sectors.coveragePct, 100);
+  });
+
+  it("measures beta against the composite, with scheme.js's alphaBeta", async () => {
+    const res = await portfolioMetrics([{ isin: "INF000000001", name: "Fund A", category: "Flexi Cap", units: 100 }], deps);
+    // One fund, one index: the composite moves exactly like the index, the portfolio like the fund.
+    assert.equal(res.composite.beta, alphaBeta(fund, nifty).beta);
+    assert.ok(res.composite.beta > 0.7 && res.composite.beta < 0.9);
   });
 
   it("returns no metrics rather than invented ones when nothing can be priced", async () => {

@@ -11,7 +11,7 @@
  * The statistics are scheme.js's own functions, imported — not a second copy that could
  * drift from the fund page.
  */
-const { ratiosFromSeries, fundProfile } = require("./scheme");
+const { ratiosFromSeries, fundProfile, alphaBeta } = require("./scheme");
 const { loadFundNav } = require("./mfapi");
 const { benchmarkSeries, benchmarkFor } = require("./benchmark");
 const { getHoldings } = require("./holdings");
@@ -198,6 +198,9 @@ async function portfolioMetrics(holdings = [], { load = loadFundNav, bench = ben
   }
 
   const series = portfolioSeries(legs);
+  // Client 2026-12-09 (combined portfolio mockup) — beta of the current holdings against their
+  // own composite, scheme.js's alphaBeta. null under ~3 months of shared dates.
+  if (composite) composite.beta = alphaBeta(series, composite.series)?.beta ?? null;
   const ratios = series.length > 21 ? ratiosFromSeries(series) : {};
   if (!ratios.window) {
     return { metrics: null, skipped, sectors: sectorAllocation(legs), composite, reason: legs.length ? "Not enough shared NAV history yet" : "No fund could be priced" };
