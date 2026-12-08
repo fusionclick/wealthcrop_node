@@ -233,6 +233,9 @@ export function glideBounds(glideAlloc, slack = 10, keys = DEFAULT_ASSUMPTIONS.k
   return Object.fromEntries(
     keys.map((k) => {
       const centre = Number(glideAlloc?.[k]) || 0;
+      // M5 (client p.5) — a sleeve the glide path zeroed stays at zero: under 3 years the plan is
+      // 100% debt/liquid, and neither the optimiser nor "customise" may put equity back.
+      if (centre === 0) return [k, [0, 0]];
       return [k, [Math.max(0, centre - slack), Math.min(100, centre + slack)]];
     })
   );

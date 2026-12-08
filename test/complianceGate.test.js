@@ -183,6 +183,16 @@ describe("Audit #33: the consent matrix, as the order path writes it", () => {
       assert.equal(sent, null);
     } finally { consentAvailable = true; }
   });
+
+  it("B8: a SWP or redemption logs only the declaration it asked for — never a buy's consents", async () => {
+    const req = { headers: { authorization: TOKEN }, consentRef: "SWP1", rmEuin: "" };
+    for (const [type, want] of [["swp", ["execution_only"]], ["redeem", ["execution_only"]],
+      ["sip", ["execution_only", "regular_plan_commission", "scheme_documents"]]]) {
+      consentPosts.length = 0;
+      assert.equal(await controller.logConsents(req, null, null, type), true, type);
+      assert.deepEqual(consentPosts.at(-1).consents.map((c) => c.type), want, type);
+    }
+  });
 });
 
 describe("published NAVs and shared allocation calculations", () => {

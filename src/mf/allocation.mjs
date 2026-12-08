@@ -45,20 +45,26 @@ const shiftEquity = (alloc, points) => {
 };
 
 /**
- * @param {{risk?: string, lifeStage?: string, horizonYears?: number, tilt?: number}} input
+ * @param {{risk?: string, lifeStage?: string, horizonYears?: number, tilt?: number, riskScore?: number}} input
  *   tilt: −1 "make it safer", +1 "make it bolder" — the SRS's advice customisation.
+ *   riskScore: the 0–100 risk profile score; absent → REPRESENTATIVE_SCORE for the label.
  */
-export function allocationFor({ risk = "Moderate", lifeStage = "mid", horizonYears = 10, tilt = 0 } = {}) {
+// ponytail: bucket midpoints of RiskProfileService's 0–35 / 36–65 / 66–100, used when the
+// caller has only the label. Pass the investor's real score whenever it is known.
+export const REPRESENTATIVE_SCORE = { Conservative: 18, Moderate: 50, Aggressive: 83 };
+
+export function allocationFor({ risk = "Moderate", lifeStage = "mid", horizonYears = 10, tilt = 0, riskScore } = {}) {
   const profile = RISK_PROFILES.includes(risk) ? risk : "Moderate";
   const stage = BASE[profile][lifeStage] ? lifeStage : "mid";
 
   let alloc = { ...BASE[profile][stage] };
 
-  // Horizon beats temperament. A three-year goal in an 85% equity portfolio is a
-  // questionnaire answer, not a plan.
-  if (horizonYears <= 2) alloc = shiftEquity(alloc, alloc.equity - 10);
-  else if (horizonYears <= 4) alloc = shiftEquity(alloc, alloc.equity * 0.5);
-  else if (horizonYears <= 7) alloc = shiftEquity(alloc, alloc.equity * 0.2);
+  // Client spec (M5): Target Equity % = min(Max Equity Limit, Risk Score × 0.6 + Horizon × 4).
+  // The BASE row's equity is the Max Equity Limit; under 3 years it is all debt / liquid —
+  // horizon beats temperament, a market fall that close to the date cannot be waited out.
+  const score = Number.isFinite(riskScore) ? riskScore : REPRESENTATIVE_SCORE[profile];
+  if (horizonYears < 3) alloc = { equity: 0, debt: 100 - alloc.cash, gold: 0, cash: alloc.cash };
+  else alloc = shiftEquity(alloc, alloc.equity - Math.min(alloc.equity, score * 0.6 + horizonYears * 4));
 
   if (tilt) alloc = shiftEquity(alloc, -tilt * 10);
 
@@ -101,12 +107,12 @@ export function rationaleFor({ risk, lifeStage, horizonYears, alloc, goalName })
     `You answered as ${risk.toLowerCase()}, and ${stageLabel.toLowerCase()} portfolios are built around ${
       alloc.equity >= 60 ? "growth" : alloc.equity >= 35 ? "a balance of growth and stability" : "capital protection and income"
     }.`,
-    `That is why equity is ${alloc.equity}% and debt ${alloc.debt}%.`,
+    `Equity is the smaller of your profile's ceiling and risk score × 0.6 + years to the goal × 4, which is why it is ${alloc.equity}% and debt ${alloc.debt}%.`,
   ];
 
-  if (horizonYears <= 4) {
+  if (horizonYears < 3) {
     lines.push(
-      `Your money is needed in about ${horizonYears} year${horizonYears === 1 ? "" : "s"}, so equity is cut back regardless of risk appetite — a market fall that close to the date cannot be waited out.`
+      `Your money is needed in about ${horizonYears} year${horizonYears === 1 ? "" : "s"}, so equity is cut back to nothing regardless of risk appetite — a market fall that close to the date cannot be waited out.`
     );
   } else if (horizonYears >= 10) {
     lines.push(`With ${horizonYears}+ years to run, short-term falls have time to recover, which is what makes the equity share affordable.`);

@@ -211,7 +211,24 @@ const REQUIRED_ACKS = [
 ];
 
 /**
+ * B8 — only the notices that fit the transaction. A redemption or SWP takes money OUT, so
+ * the statements about choosing and paying into a scheme (returns, allotment NAV, the
+ * Regular-plan commission, having read its SID/SAI/KIM) are not what the investor is agreeing
+ * to. market_risk (SEBI's warning is per transaction, below) and the execution-only / RM
+ * declaration (BSE takes the EUIN pair on a sell too) stay on every flow. Any other type,
+ * including none, keeps the full list — a buy can never lose a tick by naming itself wrong.
+ *
+ * ponytail: mirrored, not shared — Frontend/src/utils/disclaimerAcks.js holds the same two
+ * sets (the bundle deploys apart from this server); both test files pin the same table.
+ */
+const MONEY_OUT = new Set(["redeem", "swp", "sip_cancel"]);
+const PURCHASE_ONLY = new Set(["nav_cutoff", "no_guarantee", "past_performance", "regular_plan_commission", "scheme_documents"]);
+const requiredAcks = (orderType = "") =>
+  REQUIRED_ACKS.filter((k) => !(MONEY_OUT.has(orderType) && PURCHASE_ONLY.has(k)));
+
+/**
  * @param rms  the admin's RM register, [{ euin, name }] (Audit #33)
+ * @param orderType  "redeem" / "swp" cut the list (requiredAcks); anything else is a buy
  * @returns {{ok: true, euin: string} | {ok: false, code, message, required?: string[]}}
  *
  * The acknowledgement travels with the order rather than being remembered against the
@@ -224,7 +241,7 @@ const REQUIRED_ACKS = [
  * the admin's register — otherwise any browser could attribute any order to any EUIN — and
  * `euin` comes back so the caller sends exactly that one to BSE.
  */
-function checkDisclaimers(input = {}, { rms = [] } = {}) {
+function checkDisclaimers(input = {}, { rms = [], orderType = "" } = {}) {
   const raw = input.acknowledged ?? input.disclaimers ?? input.acknowledgements;
   const acked = Array.isArray(raw)
     ? new Set(raw.map(String))
@@ -250,7 +267,7 @@ function checkDisclaimers(input = {}, { rms = [] } = {}) {
     };
   }
 
-  const missing = REQUIRED_ACKS.filter((k) => !(acked.has(k) || (k === "execution_only" && euin)));
+  const missing = requiredAcks(orderType).filter((k) => !(acked.has(k) || (k === "execution_only" && euin)));
   if (missing.length) {
     return {
       ok: false,
@@ -268,6 +285,7 @@ module.exports = {
   investorProfileOf,
   DISCLAIMERS,
   REQUIRED_ACKS,
+  requiredAcks,
   RISK_POLICY,
   LEGAL_ENTITY,
   DISTRIBUTOR_ARN,

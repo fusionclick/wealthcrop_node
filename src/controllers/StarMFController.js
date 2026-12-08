@@ -33,7 +33,7 @@ const {
   netUnits,
   swpOverValue,
 } = require("../mf/xsp");
-const { checkSuitability, checkDisclaimers, investorProfileOf, RISK_POLICY, DISCLAIMERS, REQUIRED_ACKS, LEGAL_ENTITY, DISTRIBUTOR_ARN } = require("../mf/suitability");
+const { checkSuitability, checkDisclaimers, investorProfileOf, RISK_POLICY, DISCLAIMERS, REQUIRED_ACKS, requiredAcks, LEGAL_ENTITY, DISTRIBUTOR_ARN } = require("../mf/suitability");
 
 // AMFI compliance spec §1.B and §2. The version is what the consent log stores, so it is
 // declared once here and travels with the text to the browser; bump it whenever the wording
@@ -1050,7 +1050,7 @@ class StarMFController {
     });
   };
 
-  async gateOrder(req, rawScheme, { suitability = true, approval = null } = {}) {
+  async gateOrder(req, rawScheme, { suitability = true, approval = null, orderType = "" } = {}) {
     // Hierarchy rule 2 (QA A6) — Laravel sets orders_blocked while the investor's partner is
     // not KYD compliant or has no node. Only money going in is stopped (`suitability` is true
     // exactly for buys, SIPs, top-ups, switches and STPs): an investor's own redemption or SWP
@@ -1062,7 +1062,8 @@ class StarMFController {
     // Audit #33 — the RM register is read from the same cache the ARN in every payload comes
     // from (the checkout's own /disclaimers call keeps it warm); a cold cache is an empty
     // register, so an RM-assisted order fails closed rather than trusting an unknown EUIN.
-    const disclaimed = checkDisclaimers(req.body?.data || req.body || {}, { rms: cachedDistributor().rms });
+    // B8 — orderType ("redeem"/"swp") cuts the list to the notices a sell carries; default is a buy's.
+    const disclaimed = checkDisclaimers(req.body?.data || req.body || {}, { rms: cachedDistributor().rms, orderType });
     if (!disclaimed.ok) {
       return { status: "error", code: disclaimed.code, message: disclaimed.message, required: disclaimed.required };
     }
@@ -1091,7 +1092,7 @@ class StarMFController {
     // Persist before consuming a one-use approval or contacting the exchange.
     const body = req.body?.data || req.body || {};
     req.consentRef = String(body.mem_ord_ref_id || body.orders?.[0]?.mem_ord_ref_id || body.mem_sxp_ref_id || require("crypto").randomBytes(8).toString("hex").toUpperCase());
-    if (!(await this.logConsents(req, approval, scheme))) {
+    if (!(await this.logConsents(req, approval, scheme, orderType))) {
       return { status: "error", code: "consent_unavailable", httpStatus: 503,
         message: "Your consent could not be saved. Nothing has been submitted; please try again." };
     }
@@ -1108,7 +1109,7 @@ class StarMFController {
    * The EUIN pair comes from the same memDetails() used by order_new. SXP/mandate APIs
    * have no verified declaration field; their authorised instruction is retained locally.
    */
-  async logConsents(req, approval, scheme) {
+  async logConsents(req, approval, scheme, orderType = "") {
     const body = req.body?.data || req.body || {};
     // The same reference is passed into the order/SXP payload builder.
     const orderId =
@@ -1116,6 +1117,8 @@ class StarMFController {
     const schemeCode = String(approval?.scheme_code || scheme?.scheme_bse_code || body.scheme || body.src_scheme || "").trim();
     const sent = memDetails({ euin: req.rmEuin });
 
+    // B8 — log only what this order type made the investor accept: a sell never ticked these.
+    const asked = requiredAcks(orderType);
     return recordConsents(req, [
       {
         // §2 rows 1/2 — whichever declaration the order actually carries to BSE.
@@ -1128,7 +1131,7 @@ class StarMFController {
       // rather than a version number nothing stands behind.
       { type: "regular_plan_commission", order_id: orderId, commission_version: cachedDistributor().commission_version || null },
       { type: "scheme_documents", order_id: orderId, scheme_codes: schemeCode ? [schemeCode] : [] },
-    ]);
+    ].filter((c) => c.type === "execution_only" || c.type === "rm_assisted" || asked.includes(c.type)));
   }
 
   /**
@@ -1373,6 +1376,7 @@ class StarMFController {
     // A SWP only sells, so it is never held: an exit must work on the worst day.
     const gate = await this.gateOrder(req, target, {
       suitability: !sells,
+      orderType: type,
       // Roadmap 3.3 — a SWP is never held, except one an RM started: that names the client-
       // authorised approval it spends.
       approval: sells
@@ -1826,6 +1830,7 @@ class StarMFController {
     if (redeemApproval) {
       const gate = await this.gateOrder(req, null, {
         suitability: false,
+        orderType: "redeem",
         approval: { kind: "redeem", scheme_code: String(parsed.order.scheme || ""), scheme_name: "", amount: Number(parsed.order.amount) || 0, approval_id: redeemApproval },
       });
       if (gate) return res.status(gate.httpStatus || 403).json(gate);

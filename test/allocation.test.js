@@ -10,4 +10,6 @@ test('scheduled reviews reuse the same bounded allocation engine as the browser'
     assert.ok(plan.rationale.length > 0);
     assert.ok(plan.sleeves.every((s) => s.amount >= 0));
   }
+  // M5 — same formula as the browser copy: min(60, 60 x 0.6 + 4 x 4 = 52).
+  assert.equal(engine.allocationFor({ risk: 'Moderate', lifeStage: 'mid', horizonYears: 4, riskScore: 60 }).equity, 52);
 });

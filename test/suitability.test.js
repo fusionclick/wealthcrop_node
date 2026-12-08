@@ -7,6 +7,7 @@ const {
   investorProfileOf,
   DISCLAIMERS,
   REQUIRED_ACKS,
+  requiredAcks,
   RISK_POLICY,
 } = require("../src/mf/suitability");
 
@@ -206,6 +207,28 @@ describe("Audit #33: the RM-assisted declaration", () => {
   it("the RM text has the slots the checkout fills", () => {
     assert.match(DISCLAIMERS.rm_assisted, /\{rm\}/);
     assert.match(DISCLAIMERS.rm_assisted, /\{euin\}/);
+  });
+});
+
+describe("B8: only the notices relevant to the order type", () => {
+  // The SAME table is pinned in Frontend/test/disclaimers.test.mjs (requiredFor) — change both.
+  const BUY = ["market_risk", "past_performance", "execution_only", "regular_plan_commission", "scheme_documents"];
+  const SELL = ["market_risk", "execution_only"];
+  const TABLE = { purchase: BUY, sip: BUY, switch: BUY, stp: BUY, "": BUY, redeem: SELL, swp: SELL };
+
+  it("a buy keeps every tick it had; a redemption or SWP drops the buy-only ones", () => {
+    assert.deepEqual(REQUIRED_ACKS, BUY);
+    for (const [t, want] of Object.entries(TABLE)) assert.deepEqual(requiredAcks(t), want, t);
+    assert.deepEqual(requiredAcks(), BUY);
+  });
+
+  it("the gate enforces it: a redemption passes on its two, a purchase does not", () => {
+    assert.deepEqual(checkDisclaimers({ acknowledged: SELL }, { orderType: "redeem" }), { ok: true, euin: "" });
+    assert.deepEqual(checkDisclaimers({ acknowledged: SELL }, { orderType: "swp" }), { ok: true, euin: "" });
+    const buy = checkDisclaimers({ acknowledged: SELL }, { orderType: "purchase" });
+    assert.deepEqual(buy.required, ["past_performance", "regular_plan_commission", "scheme_documents"]);
+    assert.equal(checkDisclaimers({ acknowledged: SELL }).ok, false, "no type is a buy");
+    assert.deepEqual(checkDisclaimers({ acknowledged: ["market_risk"] }, { orderType: "redeem" }).required, ["execution_only"]);
   });
 });
 
