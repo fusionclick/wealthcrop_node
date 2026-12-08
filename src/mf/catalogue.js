@@ -8,30 +8,28 @@ const yearsAgo = (n) => {
 };
 
 /**
- * 10Y / custom-period return per ISIN, from AMFI NAVs on the two dates: CAGR over a year or
- * more, absolute under one (how SEBI-format factsheets quote it). NAV-to-NAV, so an IDCW
- * option's paid-out dividends are not added back. `pending` while AMFI's history is still
- * downloading (navsOn); null when no 10Y/custom period is asked for.
+ * 10Y return per ISIN (CAGR), from AMFI's NAV 10 years ago and today's. NAV-to-NAV, so an
+ * IDCW option's paid-out dividends are not added back. `pending` while AMFI's history is
+ * still downloading (navsOn); null when 10Y is not asked for.
  */
+// A face-value change (₹10 -> ₹1000) rebases the NAV 100x: live 2026-12-08, Edelweiss Liquid
+// read +68%/yr and Navi Liquid -37%/yr over 10Y. No fund compounds 30%+ a year for long, so
+// outside that band it is a rebased NAV, not a return.
+// ponytail: band heuristic, misses a 10x rebase on a long range; per-fund NAV series if that bites.
+const plausibleGrowth = (ratio, years) => ratio <= Math.max(4, 1.3 ** years) && ratio >= Math.min(0.25, 0.7 ** years);
+
 function periodReturns(q, amfi) {
-  const key = q.returnPeriod === "10Y" || q.sort === "returns_10y" ? "10Y" : q.returnPeriod === "CUSTOM" ? "CUSTOM" : null;
-  if (!key) return null;
-  const today = new Date().toISOString().slice(0, 10);
-  const from = key === "10Y" ? yearsAgo(10) : q.returnFrom;
-  const to = key === "10Y" || !q.returnTo || q.returnTo > today ? today : q.returnTo;
-  if (!from || from >= to) return { pending: false, value: () => null };
-  const start = navsOn(from);
-  const end = to === today ? Object.fromEntries(Object.entries(amfi).map(([k, v]) => [k, v.nav])) : navsOn(to);
-  if (!start || !end) return { pending: true, value: () => null };
-  const years = (Date.parse(to) - Date.parse(from)) / (365.25 * 86400000);
+  if (q.returnPeriod !== "10Y" && q.sort !== "returns_10y") return null;
+  const start = navsOn(yearsAgo(10));
+  if (!start) return { pending: true, value: () => null };
+  const years = 10;
   return {
     pending: false,
     value: (isin) => {
       const a = start[String(isin || "").toUpperCase()];
-      const b = end[String(isin || "").toUpperCase()];
-      if (!(a > 0 && b > 0)) return null;
-      const r = years >= 1 ? (Math.pow(b / a, 1 / years) - 1) * 100 : (b / a - 1) * 100;
-      return Math.round(r * 100) / 100;
+      const b = amfi[String(isin || "").toUpperCase()]?.nav;
+      if (!(a > 0 && b > 0) || !plausibleGrowth(b / a, years)) return null;
+      return Math.round((Math.pow(b / a, 1 / years) - 1) * 10000) / 100;
     },
   };
 }
@@ -422,7 +420,8 @@ const SORTS = {
   returns_5y: (f) => f.returns?.["5Y"],
   // Computed per request from AMFI NAV history (periodReturns), not on the index row.
   returns_10y: (f) => f.periodReturn,
-  returns_custom: (f) => f.periodReturn,
+  // Kuvera's since-inception return, already on the enriched index row.
+  returns_inception: (f) => f.returns?.inception,
   age: (f) => f.ageYears,
   // Ticket 11 — rank by fund size. Already ₹ crore; normalised in kuvera.js.
   aum: (f) => f.aum,
@@ -535,7 +534,7 @@ function query(
   if (maxAum != null) rows = rows.filter((f) => f.aum != null && f.aum <= maxAum);
   if (minReturn != null) {
     const key = String(returnPeriod || "1Y").toUpperCase();
-    const ret = (f) => (key === "10Y" || key === "CUSTOM" ? f.periodReturn : f.returns?.[key]);
+    const ret = (f) => (key === "10Y" ? f.periodReturn : key === "INCEPTION" ? f.returns?.inception : f.returns?.[key]);
     rows = rows.filter((f) => ret(f) != null && ret(f) >= minReturn);
   }
 
@@ -671,4 +670,4 @@ function categoryRanking(scheme = {}, list = master.list) {
   return { categoryAvg, rank, peers: peers.length, rankedOf: out, categoryLabel: label, topPeers };
 }
 
-module.exports = { getCatalogue, getNfos, query, facetsOf, warmCatalogue, schemeCategories, categoryRanking, AMFI_FALLBACK };
+module.exports = { getCatalogue, getNfos, query, facetsOf, warmCatalogue, schemeCategories, categoryRanking, plausibleGrowth, AMFI_FALLBACK };

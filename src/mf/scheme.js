@@ -907,10 +907,6 @@ function parseListQuery(body = {}) {
   // Star rating floor (1-5): "4" = 4 stars and up.
   const minRating = numOrNull(body.minRating ?? src.minRating);
   const returnPeriod = String(body.returnPeriod || src.returnPeriod || "1Y").trim().toUpperCase();
-  // returnPeriod CUSTOM: YYYY-MM-DD bounds; anything else is dropped, not guessed at.
-  const isoDay = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : "");
-  const returnFrom = isoDay(body.returnFrom ?? src.returnFrom);
-  const returnTo = isoDay(body.returnTo ?? src.returnTo);
   const sort = String(body.sort || src.sort || "").trim().toLowerCase();
   const order = String(body.order || src.order || "desc").trim().toLowerCase() === "asc" ? "asc" : "desc";
   // Audit #11 — the catalogue's own category / sub-category, matched exactly (case aside).
@@ -939,8 +935,6 @@ function parseListQuery(body = {}) {
     minReturn,
     minRating,
     returnPeriod,
-    returnFrom,
-    returnTo,
     sort,
     order,
     schemeCategory,
@@ -1045,8 +1039,6 @@ function listCacheKey(q = {}, limits = null) {
     q.minReturn,
     q.minRating,
     q.returnPeriod,
-    q.returnFrom,
-    q.returnTo,
     q.sort,
     q.order,
     q.schemeCategory,

@@ -1,4 +1,4 @@
-// 10Y / custom-period returns: AMFI history NAVs by date, then filter + rank on them.
+// 10Y / since-inception returns: AMFI history NAVs by date, then filter + rank on them.
 const { test } = require("node:test");
 const assert = require("node:assert");
 const { parseNavHistory } = require("../src/mf/amfiNav");
@@ -17,21 +17,28 @@ test("history: each ISIN's last NAV on or before the date, both ISIN columns", (
   assert.deepEqual(parseNavHistory(text, "2016-12-07"), { INFA: 10.7, INFB: 10.7 });
 });
 
-test("10Y / CUSTOM filter and rank on periodReturn; unknown drops out", () => {
+test("10Y / INCEPTION filter and rank; unknown drops out", () => {
   const rows = [
-    { name: "a", periodReturn: 8, returns: { "1Y": 50 } },
-    { name: "b", periodReturn: 14, returns: { "1Y": 1 } },
+    { name: "a", periodReturn: 8, returns: { "1Y": 50, inception: 20 } },
+    { name: "b", periodReturn: 14, returns: { "1Y": 1, inception: 6 } },
     { name: "c", periodReturn: null, returns: { "1Y": 99 } },
   ];
   const r = query(rows, { returnPeriod: "10Y", minReturn: 5, sort: "returns_10y", order: "desc" });
   assert.deepEqual(r.lists.map((x) => x.name), ["b", "a"]);
-  const c = query(rows, { returnPeriod: "CUSTOM", sort: "returns_custom", order: "desc" });
-  assert.deepEqual(c.lists.map((x) => x.name), ["b", "a", "c"]);
+  const i = query(rows, { returnPeriod: "INCEPTION", minReturn: 10, sort: "returns_inception", order: "desc" });
+  assert.deepEqual(i.lists.map((x) => x.name), ["a"]);
+  const all = query(rows, { returnPeriod: "inception", sort: "returns_inception", order: "desc" });
+  assert.deepEqual(all.lists.map((x) => x.name), ["a", "b", "c"]);
+  assert.equal(parseListQuery({ returnPeriod: "inception" }).returnPeriod, "INCEPTION");
 });
 
-test("custom dates: only YYYY-MM-DD gets through", () => {
-  const q = parseListQuery({ returnPeriod: "custom", returnFrom: "2020-01-31", returnTo: "31/01/2024" });
-  assert.equal(q.returnPeriod, "CUSTOM");
-  assert.equal(q.returnFrom, "2020-01-31");
-  assert.equal(q.returnTo, "");
+test("a rebased NAV (face value ₹10 -> ₹1000) is not a return", () => {
+  const { plausibleGrowth } = require("../src/mf/catalogue");
+  // Live 10Y readings, 2026-12-08: Edelweiss Liquid x179, Navi Liquid x0.010 — rebased.
+  assert.equal(plausibleGrowth(179, 10), false);
+  assert.equal(plausibleGrowth(0.01, 10), false);
+  // Real ones: Quant Small Cap x5.8 over 10Y, an IDCW gilt x0.74, COVID-year small cap x2.95.
+  assert.equal(plausibleGrowth(5.8, 10), true);
+  assert.equal(plausibleGrowth(0.74, 10), true);
+  assert.equal(plausibleGrowth(2.95, 1), true);
 });
