@@ -1399,6 +1399,8 @@ class StarMFController {
               freq: String(input.freq || "m"),
               start_date: input.start_date || null,
               end_date: input.end_date || null,
+              // A SIP with no end date is registered by count (SIPSetupPage) — keep it to replay.
+              ninstallments: Number(input.ninstallments) || null,
             },
             approval_id: input.approval_id,
           },
