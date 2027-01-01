@@ -229,7 +229,7 @@ const rowsOf = (reply) => (Array.isArray(reply?.report_data) ? reply.report_data
 
 /**
  * NSE's KYC status of each holder (CLIENT_KYC_REPORT by PAN). A PAN without a row there gets NSE's
- * PAN check, the one the form's personal step runs: valid is "done", anything else stays "unknown".
+ * PAN check, the one the form's personal step runs: valid is "done", anything else stays "unknown". `remark` is NSE's own wording.
  */
 async function kycReport(form, { post = nsePost } = {}) {
   const holders = people(cleanForm(form));
@@ -241,8 +241,8 @@ async function kycReport(form, { post = nsePost } = {}) {
   return Object.fromEntries(await Promise.all(holders.map(async (h) => {
     const row = h.pan && rowsOf(reply).find((r) => s(r.client_pan).toUpperCase() === h.pan);
     if (row) return [h.id, { status: said(row.kyc_status), remark: maskPan(s(row.status_remark)) }];
-    const valid = h.pan && (await panKyc(h, { post, tries: 3 })).status === "valid";
-    return [h.id, { status: valid ? "done" : "unknown", remark: "" }];
+    const check = h.pan ? await panKyc(h, { post, tries: 3 }) : {};
+    return [h.id, { status: check.status === "valid" ? "done" : "unknown", remark: maskPan(s(check.remark)) }];
   })));
 }
 

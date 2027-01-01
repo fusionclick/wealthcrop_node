@@ -301,6 +301,9 @@ test("a PAN the KYC report does not list is settled by NSE's PAN check, and only
   let first = true;
   const hangsOnce = () => { if (first) { first = false; throw new Error("timeout"); } return { kyc_status: "S" }; };
   assert.deepEqual(await says(hangsOnce), { got: "done", asked: [pan, pan] });
+  const words = async (kyc_status, kyc_status_remark) => (await A.kycReport(make(), fakeNse({ CLIENT_KYC_REPORT: () => ({ response_status: "S", report_data: [] }), KYC_CHECK: () => ({ kyc_status, kyc_status_remark }) }))).primary;
+  assert.deepEqual(await words("S", "KYC Validated"), { status: "done", remark: "KYC Validated" });
+  assert.deepEqual(await words("F", "NOT AVAILABLE"), { status: "unknown", remark: "NOT AVAILABLE" });
   // The report's own refusal is never overruled.
   assert.deepEqual(await says(() => ({ kyc_status: "S" }), [{ client_pan: pan, kyc_status: "F" }]), { got: "failed", asked: [] });
 });
