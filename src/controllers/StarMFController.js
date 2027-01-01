@@ -489,6 +489,7 @@ class StarMFController {
       phone: b.mobile,
       profile: { ...b.fatca, dob: b.dob, gender: b.gender, occupation: b.occupation, pan_number: b.pan, address_line1: b.address?.line1, address_line2: b.address?.line2, city: b.address?.city, state: b.address?.state, pincode: b.address?.pincode },
       bank_accounts: [{ account_number: b.bank?.acc_no, ifsc_code: b.bank?.ifsc }],
+      nominees: b.nominees,
     };
     const account = await nse.openAccount(nse.uccInput(investor, b.client_code), { existing: Boolean(stored), until });
     if (account.status === "failed") delete this._codeFor[pan];

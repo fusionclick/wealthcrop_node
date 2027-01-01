@@ -231,6 +231,34 @@ test("a DigiLocker address over 120 characters continues on line 2, with nothing
   assert.throws(() => n.uccPayload({ ...PERSON, address: { ...a, line1: "A ".repeat(200) } }), /KYC: .*address/);
 });
 
+const NOMINEE = { name: "Ravi Rao", relation: "Spouse", dob: "1988-02-03", percentage: 100, mobile: "9876500000", email: "r@b.in", id_type: "2", id_number: "1234", same_address: true };
+test("nominees on file are sent to the exchange; none on file stays nomination N", () => {
+  const none = n.uccPayload(PERSON);
+  assert.deepEqual([none.nomination_opt, none.nomination_authentication, none.nominee_1_name, none.nominee_soa], ["N", "", "", ""]);
+  const row = n.uccPayload({ ...PERSON, nominees: [NOMINEE] });
+  assert.deepEqual(Object.keys(row).sort(), [...n.UCC_KEYS].sort());
+  const want = { nomination_opt: "Y", nomination_authentication: "O", nominee_soa: "N", nominee_1_name: "RAVI RAO", nominee_1_relationship: "20", nominee_1_applicable: "100", nominee_1_minor_flag: "N", nominee_1_dob: "03/02/1988", nominee_1_guardian: "", nominee_1_identity_type: "2", nominee_1_identity_number: "1234", nominee_1_mobile: "9876500000", nominee_1_email: "r@b.in", nominee_1_address1: "Same address of First Holder", nominee_1_address2: "", nominee_1_city: "KOCHI", nominee_1_pin: "682001", nominee_1_country: "INDIA", nominee_2_name: "" };
+  for (const [k, v] of Object.entries(want)) assert.equal(row[k], v, k);
+
+  const address = "9 Hill Road, ".repeat(8).trim();
+  const two = n.uccPayload({ ...PERSON, nominees: [
+    { ...NOMINEE, percentage: 60, same_address: false, address, city: "Pune", pincode: "411001" },
+    { ...NOMINEE, name: "Mira Rao", relation: "daughter", percentage: 40, dob: `${new Date().getFullYear() - 5}-01-01`, guardian_name: "Ravi Rao", guardian_pan: "ABCPD1234F" },
+  ] });
+  assert.ok([1, 2, 3].every((i) => two[`nominee_1_address${i}`].length <= 40));
+  assert.equal([1, 2, 3].map((i) => two[`nominee_1_address${i}`]).join("").replace(/ /g, ""), address.replace(/ /g, ""));
+  assert.deepEqual([two.nominee_1_city, two.nominee_1_applicable, two.nominee_2_relationship, two.nominee_2_minor_flag, two.nominee_2_guardian, two.nominee_2_guardian_pan], ["PUNE", "60", "04", "Y", "RAVI RAO", "ABCPD1234F"]);
+});
+
+test("an incomplete nominee stops the account, by name; it is never dropped", () => {
+  const bad = {
+    name: { name: "R4vi" }, relationship: { relation: "Friend" }, "date of birth": { dob: null }, "mobile number": { mobile: "" }, email: { email: "x" },
+    ID: { id_number: "123456789012" }, address: { same_address: false }, shares: { percentage: 50 }, guardian: { dob: `${new Date().getFullYear() - 5}-01-01` },
+  };
+  for (const [label, over] of Object.entries(bad)) assert.throws(() => n.uccPayload({ ...PERSON, nominees: [{ ...NOMINEE, ...over }] }), new RegExp(`nominee.*${label}`), label);
+  assert.deepEqual(n.uccInput({ name: "A B", nominees: [NOMINEE] }, "X").nominees, [NOMINEE]);
+});
+
 test("placeOrder: a lost reply is looked up once by our own reference; nothing found stays unconfirmed", async () => {
   const place = async (answer, rows = []) => {
     const sent = [];

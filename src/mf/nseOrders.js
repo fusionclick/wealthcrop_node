@@ -429,6 +429,7 @@ function uccInput(inv, ucc) {
     // NSE wants all three address lines; the form often has only the first.
     address: { line1: p.address_line1, line2: p.address_line2 || p.city, line3: p.state, city: p.city, state: p.state, pincode: p.pincode },
     bank: { acc_no: b.account_number, ifsc: b.ifsc_code },
+    nominees: inv?.nominees || [],
     fatca: Object.fromEntries([...Object.keys(FATCA_ANSWERS), "fatca_declared_at", "fatca_declared_ip"].map((k) => [k, p[k]])),
   };
 }
@@ -447,6 +448,66 @@ const addressLines = (a) => {
   const at = Math.max(head.lastIndexOf(","), head.lastIndexOf(" ")) + 1 || 120;
   return [line.slice(0, at).replace(/[,\s]+$/, ""), [line.slice(at).trim(), s(a.line2)].filter(Boolean).join(", ")];
 };
+// NOMINEE AND GUARDIAN RELATIONSHIP in NSE_MF_WebfileStructure: 01 to 22, in this order.
+const RELATION = Object.fromEntries(
+  "AUNT|BROTHER-IN-LAW|BROTHER|DAUGHTER|DAUGHTER-IN-LAW|FATHER|FATHER-IN-LAW|GRAND DAUGHTER|GRAND FATHER|GRAND MOTHER|GRAND SON|MOTHER-IN-LAW|MOTHER|NEPHEW|NIECE|SISTER|SISTER-IN-LAW|SON|SON-IN-LAW|SPOUSE|UNCLE|OTHERS"
+    .split("|").map((name, i) => [name, String(i + 1).padStart(2, "0")])
+);
+RELATION.OTHER = RELATION.OTHERS; // what the Profile page saves
+const PAN = /^[A-Z]{5}\d{4}[A-Z]$/;
+const ID_NUMBER = { 1: PAN, 2: /^\d{4}$/, 3: /^[A-Z0-9 /-]{5,30}$/i, 4: /^[A-Z0-9 /-]{5,30}$/i };
+const isMinor = (dob) => {
+  const [d, m, y] = dmy().split("/");
+  return s(dob).slice(0, 10) > `${y - 18}-${m}-${d}`;
+};
+/**
+ * The nomination fields, and what is missing from them. No nominee on file: nomination "N".
+ * v1.9.8 calls the id, contact and address optional but the webfile document calls them mandatory,
+ * so all are asked for. "O": the investor confirms by OTP when approving the account.
+ */
+function nomination(u) {
+  const list = u.nominees || [];
+  if (!list.length) return { fields: { nomination_opt: "N" }, bad: [] };
+  const bad = [];
+  if (list.length > 3) bad.push("nominees (3 at most)");
+  if (list.reduce((sum, n) => sum + Number(n.percentage), 0) !== 100) bad.push("nominee shares (they must add up to 100%; change them in your Profile)");
+  const fields = { nomination_opt: "Y", nomination_authentication: "O", nominee_soa: "N" };
+  list.slice(0, 3).forEach((n, i) => {
+    const minor = isMinor(n.dob);
+    const need = (label, ok) => ok || bad.push(`nominee's ${label}`);
+    need("name", /^[A-Z][A-Z .']{1,39}$/i.test(s(n.name)));
+    need("relationship", RELATION[s(n.relation).toUpperCase()]);
+    need("date of birth", pastDay(n.dob));
+    need("ID", ID_NUMBER[n.id_type]?.test(s(n.id_number)));
+    need("mobile number", /^[6-9]\d{9}$/.test(s(n.mobile)));
+    need("email", /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s(n.email)));
+    need("address", n.same_address || (s(n.address) && s(n.address).length <= 120 && s(n.city) && /^[1-9]\d{5}$/.test(s(n.pincode))));
+    if (minor) need("guardian name and PAN", s(n.guardian_name) && PAN.test(s(n.guardian_pan)));
+    // The webfile document's own words for "lives with the first holder".
+    const address = n.same_address ? "Same address of First Holder" : s(n.address);
+    const row = {
+      name: s(n.name).toUpperCase(),
+      relationship: RELATION[s(n.relation).toUpperCase()],
+      applicable: String(Number(n.percentage)),
+      minor_flag: yn(minor),
+      dob: isoToDmy(n.dob),
+      guardian: minor ? s(n.guardian_name).toUpperCase() : "",
+      guardian_pan: minor ? s(n.guardian_pan) : "",
+      identity_type: s(n.id_type),
+      identity_number: s(n.id_number),
+      email: s(n.email),
+      mobile: s(n.mobile),
+      address1: address.slice(0, 40).trim(),
+      address2: address.slice(40, 80).trim(),
+      address3: address.slice(80).trim(),
+      city: s(n.same_address ? u.address?.city : n.city).toUpperCase(),
+      pin: s(n.same_address ? u.address?.pincode : n.pincode),
+      country: "INDIA",
+    };
+    for (const [k, v] of Object.entries(row)) fields[`nominee_${i + 1}_${k}`] = v;
+  });
+  return { fields, bad: [...new Set(bad)] };
+}
 // What NSE needs to register the account, and what a usable value looks like.
 const UCC_ANSWERS = [
   ["client code", (u) => /^[A-Z0-9]{1,10}$/i.test(s(u.client_code))],
@@ -476,7 +537,8 @@ function uccPayload(u) {
   const [address_1, address_2] = addressLines(a);
   const b = u.bank || {};
   const demat = !!(s(u.dp_id) && s(u.client_id));
-  const bad = UCC_ANSWERS.filter(([, ok]) => !ok(u)).map(([label]) => label);
+  const nominees = nomination(u);
+  const bad = [...UCC_ANSWERS.filter(([, ok]) => !ok(u)).map(([label]) => label), ...nominees.bad];
   if (bad.length) throw new NseError(`Please complete or correct these in your KYC: ${bad.join(", ")}.`);
   return Object.assign(row, {
     client_code: s(u.client_code),
@@ -514,7 +576,7 @@ function uccPayload(u) {
     paperless_flag: "Z",
     mobile_declaration_flag: "SE",
     email_declaration_flag: "SE",
-    nomination_opt: "N",
+    ...nominees.fields,
   });
 }
 
