@@ -159,7 +159,7 @@ const PERSON = { client_code: "WC1", first_name: "Asha", last_name: "Rao", dob: 
 
 test("UCC coded fields are the code tables' values", () => {
   const u = n.uccPayload(PERSON);
-  const want = { tax_status: "01", gender: "O", occupation_code: "02", holding_nature: "SI", primary_holder_pan_exempt: "N", client_type: "P", pms: "N", default_dp: "", account_type_1: "SB", default_bank_flag_1: "Y", div_pay_mode: "02", state: "KE", country: "101", communication_mode: "E", primary_holder_kyc_type: "K", paperless_flag: "Z", mobile_declaration_flag: "SE", email_declaration_flag: "SE", nomination_opt: "N" };
+  const want = { tax_status: "01", gender: "O", occupation_code: "02", holding_nature: "SI", primary_holder_pan_exempt: "N", client_type: "P", pms: "N", default_dp: "", account_type_1: "SB", default_bank_flag_1: "Y", div_pay_mode: "02", state: "KE", country: "INDIA", communication_mode: "E", primary_holder_kyc_type: "K", paperless_flag: "Z", mobile_declaration_flag: "SE", email_declaration_flag: "SE", nomination_opt: "N" };
   assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, u[k]])), want);
   const demat = n.uccPayload({ ...PERSON, dp_id: "12064200", client_id: "1206420012345123" });
   assert.deepEqual([demat.client_type, demat.default_dp], ["D", "CDSL"]);

@@ -12,6 +12,8 @@ const { nsePost, NseError } = require("./nse");
 const { UCC_KEYS, FATCA_KEYS, EKYC_AMCS, GENDER, occupationOf, stateCode, addressLines, nomination, uccInput, panKyc, isoToDmy, rowResult, lostReply, clientStatus, samePan, neutral } = require("./nseOrders");
 const { fields, FATCA_OCC_TYPE, facts, cleanForm, formErrors, people, documentsFor, fatcaTax } = require("./nseApplicationForm");
 
+const { COUNTRY } = require("./nseMasters");
+
 const s = (v) => (v == null ? "" : String(v).trim());
 const typeOf = Object.fromEntries(fields.map((f) => [f.key, f.type]));
 const sent = (key, v) => (typeOf[key] === "date" ? isoToDmy(v) : s(v));
@@ -56,6 +58,8 @@ function uccRow(form, code) {
   const row = blank(UCC_KEYS);
   for (const k of UCC_KEYS) if (form[k]) row[k] = sent(k, form[k]);
   for (let i = 1; i <= Number(form.bank_count); i++) row[`default_bank_flag_${i}`] = Number(form.default_bank) === i ? "Y" : "N";
+  // NSE, live 2027-01-02: "COUNTRY MUST BE 'INDIA'". The name, as in its sample, not the master's code.
+  row.country = COUNTRY[row.country] || "";
   row.client_code = code;
   return row;
 }

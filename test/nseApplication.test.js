@@ -123,6 +123,7 @@ test("answers to questions no longer asked are dropped, so a changed mind never 
 // ── What is sent ──────────────────────────────────────────────────────────────────────────
 test("the client row has exactly NSE's keys, NSE's dates and one default bank", () => {
   const row = A.uccRow(make({ bank_count: "2", default_bank: "2", account_no_2: "999999" }), CODE);
+  assert.equal(A.uccRow(make({ country: "101" }), CODE).country, "INDIA"); // the name; NSE refused the code
   assert.deepEqual(Object.keys(row).sort(), [...UCC_KEYS].sort());
   assert.equal(row.primary_holder_dob_incorporation, "11/04/1985");
   assert.deepEqual([1, 2, 3].map((i) => row[`default_bank_flag_${i}`]), ["N", "Y", ""]);

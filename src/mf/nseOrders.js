@@ -578,7 +578,7 @@ function uccPayload(u) {
     city: s(a.city).toUpperCase(),
     state: stateCode(a.state),
     pincode: s(a.pincode),
-    country: "101", // India in the COUNTRY MASTER
+    country: "INDIA", // NSE refuses the COUNTRY MASTER code here (live 2027-01-02)
     email: s(u.email),
     communication_mode: "E",
     indian_mobile_no: normalizeMobile(u.mobile),
