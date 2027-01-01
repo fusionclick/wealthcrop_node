@@ -701,19 +701,14 @@ const approvalLink = async (ref, post = nsePost, productType = "CL_ACT") => {
   return /^https:\/\//i.test(link) ? link : "";
 };
 
-// NSE's KYC link names the fund house the registration goes through; AXF is the one in NSE's own sample.
-const EKYC_AMC = "AXF";
-// One link per PAN: every request emails the investor. ponytail: in memory, a restart asks NSE again.
-const kycLinks = {};
-
 /**
  * Is this PAN KYC-validated (NSE KYC_CHECK, read-only)? { status: "valid" | "invalid" | "unknown",
- * message, link }. Seen live 2027-01-01: S "KYC Validated", F "NOT AVAILABLE" (no such KYC), and
- * F "SERVICE NOT REACHABLE", which says nothing about the PAN. Invalid brings NSE's link to do KYC.
+ * message, remark }. Seen live 2027-01-01: S "KYC Validated", F "NOT AVAILABLE" (no such KYC), and
+ * F "SERVICE NOT REACHABLE", which says nothing about the PAN.
  */
 async function panKyc(u, { post = nsePost } = {}) {
   const pan = s(u.pan).toUpperCase();
-  const unknown = { status: "unknown", message: "We could not check your PAN's KYC right now. Please try again in a few minutes.", link: "" };
+  const unknown = { status: "unknown", message: "We could not check your PAN's KYC right now. Please try again in a few minutes.", remark: "" };
   if (!pan) return unknown;
   let reply;
   try {
@@ -724,16 +719,30 @@ async function panKyc(u, { post = nsePost } = {}) {
   }
   const status = s(reply?.kyc_status).toUpperCase();
   const remark = s(reply?.kyc_status_remark);
-  if (status === "S") return { status: "valid", message: "", link: "" };
+  if (status === "S") return { status: "valid", message: "", remark };
   if (!status || /reachable|time.?out|error|try again/i.test(remark)) return unknown;
-  if (!kycLinks[pan]) {
-    const body = { amcCode: EKYC_AMC, panNo: pan, mobileNo: normalizeMobile(u.mobile), invEmail: s(u.email) };
-    const made = await post("EKYC/EKYCREG", body, { timeout: 8000, version: "v1" }).catch((e) => console.error("[nse] no KYC link:", e.message));
-    if (/^https:\/\//i.test(s(made?.link))) kycLinks[pan] = s(made.link);
-  }
-  const link = kycLinks[pan] || "";
-  const next = link ? "Complete your KYC on the link, then continue here." : "Please contact support to complete your KYC.";
-  return { status: "invalid", message: `Your PAN's KYC is not valid yet${remark ? ` (${remark.toLowerCase()})` : ""}. ${next}`, link };
+  return { status: "invalid", message: `Your PAN's KYC is not valid yet${remark ? ` (${remark.toLowerCase()})` : ""}. Open your personal details and continue to proceed to EKYC.`, remark };
+}
+
+// The only fund houses NSE's e-KYC goes through, with its RTA codes (NSE MF Invest API FAQ, "KYC
+// Fresh Register API"). The "AXF" in the API document's sample is not one of them.
+const EKYC_AMCS = {
+  B: "Aditya Birla Sun Life Mutual Fund", G: "Bandhan Mutual Fund", CR: "Canara Robeco Mutual Fund", H: "HDFC Mutual Fund",
+  O: "HSBC Mutual Fund", K: "Kotak Mahindra Mutual Fund", UK: "Union Mutual Fund",
+};
+// Each request emails the investor, so a repeat within 10 minutes gets the same link.
+// ponytail: in memory, a restart asks NSE again.
+const ekycLinks = {};
+
+/** NSE's "Proceed to EKYC": register this PAN for a fresh KYC and return the link where the investor does it. */
+async function registerEkyc(u, amc, { post = nsePost } = {}) {
+  const key = `${u.pan} ${amc}`;
+  if (ekycLinks[key]?.until > Date.now()) return ekycLinks[key].link;
+  const reply = await post("EKYC/EKYCREG", { amcCode: amc, panNo: s(u.pan).toUpperCase(), mobileNo: normalizeMobile(u.mobile), invEmail: s(u.email) }, { timeout: 15000, version: "v1" });
+  const link = s(reply?.link);
+  if (!/^https:\/\//i.test(link)) throw new NseError(s(reply?.message) || "NSE gave no EKYC link", { body: reply });
+  ekycLinks[key] = { link, until: Date.now() + 600000 };
+  return link;
 }
 
 /** A code is this investor's account only when NSE has it under their PAN. */
@@ -767,7 +776,7 @@ async function openAccount(u, { existing = false, post = nsePost, until = Infini
     // 8 s for the PAN check, 20 s to register, 8 s to look again if that reply is lost.
     if (left() < 36000) return result("failed", "The exchange was too slow, so your account was not opened. Please submit again.");
     const kyc = await panKyc(u, { post });
-    if (kyc.status !== "valid") return result("failed", kyc.message, kyc.link);
+    if (kyc.status !== "valid") return result("failed", kyc.message);
     try {
       await registerUcc(u, { post });
       now = { status: "pending", message: "", pan: s(u.pan).toUpperCase() };
@@ -826,6 +835,8 @@ module.exports = {
   uccInput,
   clientStatus,
   panKyc,
+  EKYC_AMCS,
+  registerEkyc,
   approvalLink,
   openAccount,
   nseMaster,

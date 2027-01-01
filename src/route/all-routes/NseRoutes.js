@@ -14,9 +14,28 @@ const bankOf = (inv) => (inv?.bank_accounts || [])[0] || {};
 
 // The KYC page asks this before the bank step. The PAN is the investor's stored one, never the body's.
 router.post("/kyc-check", requireInvestor, async (req, res) => {
-  if (!controller.nseAccounts()) return res.json({ status: "unknown", message: "", link: "" });
+  if (!controller.nseAccounts()) return res.json({ status: "unknown", message: "", remark: "" });
   const kyc = await nse.panKyc(nse.uccInput(req.investor, ""));
-  return res.json({ ...kyc, message: nse.neutral(kyc.message) });
+  const amcs = Object.entries(nse.EKYC_AMCS).map(([value, label]) => ({ value, label }));
+  return res.json({ ...kyc, message: nse.neutral(kyc.message), ...(kyc.status === "invalid" && { amcs }) });
+});
+
+// "Proceed to EKYC": a real NSE registration that emails the investor, so only on their own
+// consent, and only for the PAN, mobile and email on their account.
+router.post("/ekyc", requireInvestor, async (req, res) => {
+  const bad = (message, code = 400) => res.status(code).json({ status: "error", message });
+  if (!controller.nseAccounts()) return bad("EKYC is not available right now.", 503);
+  const { amc, consent } = req.body || {};
+  const u = nse.uccInput(req.investor, "");
+  if (!Object.hasOwn(nse.EKYC_AMCS, String(amc))) return bad("Select an AMC.");
+  if (consent !== true) return bad("Please tick the confirmation to continue.");
+  if (!u.pan || !u.mobile || !u.email) return bad("Your PAN, mobile and email are needed for EKYC. Add them in your profile.");
+  try {
+    return res.json({ status: "success", link: await nse.registerEkyc(u, amc) });
+  } catch (e) {
+    console.error("[nse] no EKYC link:", e.message);
+    return fail(res, e);
+  }
 });
 
 router.post("/mandate", ...auth, async (req, res) => {

@@ -82,16 +82,28 @@ const add = (opts, investor = INVESTOR) => run(c.addUcc, { investor, body: { ...
 const status = (opts) => run(c.kycBseStatus, { ucc: "ASH1234567", investor: withUcc, body: {} }, opts);
 const row = (over = {}) => ({ client_code: "ASH1234567", ucc_status: "Inactive", ucc_remediation: "FATCA Upload is pending", primary_holder_pan: PAN, ...over });
 
-test("a PAN without valid KYC opens nothing and brings the KYC link; one link per PAN", async () => {
+test("a PAN without valid KYC opens nothing, and asks NSE for no e-KYC on its own", async () => {
   const kyc = { kyc_status: "F", kyc_status_remark: "NOT AVAILABLE" };
   const r = await add({ add: down, mode: "production", nse: { ...nseOk, kyc } });
   assert.equal(r.code, 422);
   assert.equal(r.sent("CLIENTCOMMON183").length, 0);
-  assert.equal(r.body.nse.approval_link, "https://nseinvest.com/ekyc/1");
-  assert.match(r.body.message, /KYC is not valid yet \(not available\)/);
-  assert.match(r.calls.find(([x]) => x === "EKYCREG")[2], /\/api\/v1\/EKYC\/EKYCREG$/);
-  assert.deepEqual(r.sent("EKYCREG")[0], { amcCode: "AXF", panNo: PAN, mobileNo: "9876543210", invEmail: "a@b.in" });
-  assert.equal((await add({ add: down, mode: "production", nse: { ...nseOk, kyc } })).sent("EKYCREG").length, 0);
+  assert.equal(r.sent("EKYCREG").length, 0);
+  assert.match(r.body.message, /KYC is not valid yet \(not available\).*EKYC/);
+});
+
+test("Proceed to EKYC: needs a listed AMC and consent, uses only the account's own details, one link per request", async () => {
+  const layer = require("../src/route/all-routes/NseRoutes").stack.find((l) => l.route?.path === "/ekyc").route.stack;
+  assert.equal(layer[0].handle, require("../src/middleware/requireInvestor").requireInvestor);
+  const ekyc = (body) => run(layer.at(-1).handle, { investor: INVESTOR, body }, { mode: "production" });
+  for (const body of [{}, { amc: "AXF", consent: true }, { amc: "toString", consent: true }, { amc: "H" }, { amc: "H", consent: "yes" }]) {
+    const r = await ekyc(body);
+    assert.deepEqual([r.code, r.calls.length], [400, 0]);
+  }
+  const r = await ekyc({ amc: "H", consent: true, pan: "ZZZPZ9999Z", email: "other@b.in" });
+  assert.deepEqual(r.body, { status: "success", link: "https://nseinvest.com/ekyc/1" });
+  assert.match(r.calls[0][2], /\/api\/v1\/EKYC\/EKYCREG$/);
+  assert.deepEqual(r.sent("EKYCREG"), [{ amcCode: "H", panNo: PAN, mobileNo: "9876543210", invEmail: "a@b.in" }]);
+  assert.equal((await ekyc({ amc: "H", consent: true })).calls.length, 0);
 });
 
 test("a KYC service that is down is not called an invalid PAN, and still opens nothing", async () => {
