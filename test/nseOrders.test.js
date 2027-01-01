@@ -250,10 +250,20 @@ test("nominees on file are sent to the exchange; none on file stays nomination N
   assert.deepEqual([two.nominee_1_city, two.nominee_1_applicable, two.nominee_2_relationship, two.nominee_2_minor_flag, two.nominee_2_guardian, two.nominee_2_guardian_pan], ["PUNE", "60", "04", "Y", "RAVI RAO", "ABCPD1234F"]);
 });
 
+test("v1.9.8: a nominee's id, contact and address are optional and go blank; an id type needs its number", () => {
+  const only = { name: "Ravi Rao", relation: "Spouse", dob: "1988-02-03", percentage: 100 };
+  const row = n.uccPayload({ ...PERSON, nominees: [only] });
+  assert.deepEqual([row.nomination_opt, row.nominee_1_name, row.nominee_1_minor_flag], ["Y", "RAVI RAO", "N"]);
+  for (const k of ["identity_type", "identity_number", "email", "mobile", "address1", "city", "pin", "country"]) assert.equal(row[`nominee_1_${k}`], "", k);
+  assert.throws(() => n.uccPayload({ ...PERSON, nominees: [{ ...only, id_type: "1" }] }), /nominee's ID/);
+  assert.equal(n.uccPayload({ ...PERSON, occupation: "professional" }).occupation_code, "03");
+  assert.equal(n.uccPayload({ ...PERSON, occupation: "agriculture" }).occupation_code, "04");
+});
+
 test("an incomplete nominee stops the account, by name; it is never dropped", () => {
   const bad = {
-    name: { name: "R4vi" }, relationship: { relation: "Friend" }, "date of birth": { dob: null }, "mobile number": { mobile: "" }, email: { email: "x" },
-    ID: { id_number: "123456789012" }, address: { same_address: false }, shares: { percentage: 50 }, guardian: { dob: `${new Date().getFullYear() - 5}-01-01` },
+    name: { name: "R4vi" }, relationship: { relation: "Friend" }, "date of birth": { dob: null }, "mobile number": { mobile: "12345" }, email: { email: "x" },
+    ID: { id_number: "123456789012" }, address: { same_address: false, pincode: "0123" }, shares: { percentage: 50 }, guardian: { dob: `${new Date().getFullYear() - 5}-01-01` },
   };
   for (const [label, over] of Object.entries(bad)) assert.throws(() => n.uccPayload({ ...PERSON, nominees: [{ ...NOMINEE, ...over }] }), new RegExp(`nominee.*${label}`), label);
   assert.deepEqual(n.uccInput({ name: "A B", nominees: [NOMINEE] }, "X").nominees, [NOMINEE]);

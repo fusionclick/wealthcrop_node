@@ -373,6 +373,8 @@ const OCCUPATION = {
   "GOVERNMENT EMPLOYEE": ["02", "44", "S"],
   "SELF-EMPLOYED": ["01", "01", "B"],
   FREELANCER: ["01", "01", "B"],
+  PROFESSIONAL: ["03", "03", "S"],
+  AGRICULTURE: ["04", "04", "S"],
   "BUSINESS OWNER": ["01", "01", "B"],
   HOMEMAKER: ["06", "06", "O"],
   RETIRED: ["05", "05", "O"],
@@ -464,8 +466,9 @@ const isMinor = (dob) => {
 };
 /**
  * The nomination fields, and what is missing from them. No nominee on file: nomination "N".
- * v1.9.8 calls the id, contact and address optional but the webfile document calls them mandatory,
- * so all are asked for. "O": the investor confirms by OTP when approving the account.
+ * v1.9.8 rules (client, 2027-01-01): name, relationship, share and minor flag are mandatory; id,
+ * contact and address are optional, checked only when given. The date of birth is always asked:
+ * the minor flag comes from it. "O": the investor confirms by OTP when approving the account.
  */
 function nomination(u) {
   const list = u.nominees || [];
@@ -480,10 +483,10 @@ function nomination(u) {
     need("name", /^[A-Z][A-Z .']{1,39}$/i.test(s(n.name)));
     need("relationship", RELATION[s(n.relation).toUpperCase()]);
     need("date of birth", pastDay(n.dob));
-    need("ID", ID_NUMBER[n.id_type]?.test(s(n.id_number)));
-    need("mobile number", /^[6-9]\d{9}$/.test(s(n.mobile)));
-    need("email", /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s(n.email)));
-    need("address", n.same_address || (s(n.address) && s(n.address).length <= 120 && s(n.city) && /^[1-9]\d{5}$/.test(s(n.pincode))));
+    need("ID", s(n.id_type) ? ID_NUMBER[n.id_type]?.test(s(n.id_number)) : !s(n.id_number));
+    need("mobile number", /^([6-9]\d{9})?$/.test(s(n.mobile)));
+    need("email", /^([^\s@]+@[^\s@]+\.[^\s@]+)?$/.test(s(n.email)));
+    need("address", n.same_address || (s(n.address).length <= 120 && /^([1-9]\d{5})?$/.test(s(n.pincode))));
     if (minor) need("guardian name and PAN", s(n.guardian_name) && PAN.test(s(n.guardian_pan)));
     // The webfile document's own words for "lives with the first holder".
     const address = n.same_address ? "Same address of First Holder" : s(n.address);
@@ -504,7 +507,7 @@ function nomination(u) {
       address3: address.slice(80).trim(),
       city: s(n.same_address ? u.address?.city : n.city).toUpperCase(),
       pin: s(n.same_address ? u.address?.pincode : n.pincode),
-      country: "INDIA",
+      country: address || s(n.city) || s(n.pincode) ? "INDIA" : "",
     };
     for (const [k, v] of Object.entries(row)) fields[`nominee_${i + 1}_${k}`] = v;
   });
