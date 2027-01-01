@@ -116,15 +116,15 @@ test("XSIP payload: spec frequency words, DD/MM/YYYY, mandate required; REG_FAIL
 });
 
 test("UCC payload carries all 175 spec columns, filled from addUcc's input", () => {
-  const u = n.uccPayload({ client_code: "WC1", first_name: "Asha", last_name: "Rao", dob: "1990-04-11", gender: "F", pan: "abcpd1234f", mobile: "+91 98765 43210", email: "a@b.in", address: { line1: "12 Long Street", city: "Pune", state: "Maharashtra", pincode: "411001" }, bank: { acc_no: "1234", ifsc: "hdfc0000001" } });
+  const u = n.uccPayload({ client_code: "WC1", first_name: "Asha", last_name: "Rao", dob: "1990-04-11", gender: "F", pan: "abcpd1234f", mobile: "+91 98765 43210", email: "a@b.in", address: { line1: "12 Long Street", city: "Pune", state: "Maharashtra", pincode: "411001" }, bank: { acc_no: "123456789", ifsc: "hdfc0000001" } });
   assert.equal(n.UCC_KEYS.length, 175);
   assert.deepEqual(Object.keys(u), n.UCC_KEYS);
   assert.equal(u.primary_holder_dob_incorporation, "11/04/1990");
   assert.equal(u.primary_holder_pan, "ABCPD1234F");
   assert.equal(u.indian_mobile_no, "9876543210");
-  assert.equal(u.gender, "FEMALE");
-  assert.equal(u.client_type, "NON DEMAT");
-  assert.equal(u.state, "MAHARASHTRA");
+  assert.equal(u.gender, "F");
+  assert.equal(u.client_type, "P");
+  assert.equal(u.state, "MA");
   assert.equal(u.ifsc_code_1, "HDFC0000001");
 });
 
@@ -141,16 +141,110 @@ test("only a request that certainly never reached BSE may go to NSE — a lost r
 });
 
 test("an investor already on file maps to the same UCC input addUcc takes", () => {
-  const { uccInput } = require("../src/route/all-routes/NseRoutes");
+  const { uccInput } = require("../src/mf/nseOrders");
   const u = uccInput({
     name: "Asha Kumari Rao", email: "a@b.in", phone: "9876543210",
     profile: { dob: "1990-04-11", gender: "F", pan_number: "ABCPD1234F", address_line1: "12 Long Street", city: "Pune", state: "Maharashtra", pincode: "411001" },
-    bank_accounts: [{ account_number: "1234", ifsc_code: "HDFC0000001" }],
+    bank_accounts: [{ account_number: "123456789", ifsc_code: "HDFC0000001" }],
     kyc: { dp_id: "", client_id: "" },
   }, "WC1");
   assert.deepEqual([u.first_name, u.middle_name, u.last_name], ["Asha", "Kumari", "Rao"]);
   const row = n.uccPayload(u);
   assert.equal(row.client_code, "WC1");
-  assert.equal(row.account_no_1, "1234");
+  assert.equal(row.account_no_1, "123456789");
   assert.equal(row.city, "PUNE");
+});
+
+const PERSON = { client_code: "WC1", first_name: "Asha", last_name: "Rao", dob: "1990-04-11", gender: "other", occupation: "employed", pan: "ABCPD1234F", mobile: "9876543210", email: "a@b.in", address: { line1: "12 Long Street", city: "Kochi", state: "Kerala", pincode: "682001" }, bank: { acc_no: "123456789", ifsc: "HDFC0000001" }, fatca: { birth_place: "Nagpur", birth_country: "IN", wealth_source: "01", income_slab: 33, pep: "R", fatca_declared_at: "2026-12-31T20:10:05Z", fatca_declared_ip: "2401:4900::1" } };
+
+test("UCC coded fields are the code tables' values", () => {
+  const u = n.uccPayload(PERSON);
+  const want = { tax_status: "01", gender: "O", occupation_code: "02", holding_nature: "SI", primary_holder_pan_exempt: "N", client_type: "P", pms: "N", default_dp: "", account_type_1: "SB", default_bank_flag_1: "Y", div_pay_mode: "02", state: "KE", country: "101", communication_mode: "E", primary_holder_kyc_type: "K", paperless_flag: "Z", mobile_declaration_flag: "SE", email_declaration_flag: "SE", nomination_opt: "N" };
+  assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, u[k]])), want);
+  const demat = n.uccPayload({ ...PERSON, dp_id: "12064200", client_id: "1206420012345123" });
+  assert.deepEqual([demat.client_type, demat.default_dp], ["D", "CDSL"]);
+});
+
+test("state names map to NSE's own codes, and an unlisted one is refused", () => {
+  const code = (state) => n.uccPayload({ ...PERSON, address: { ...PERSON.address, state } }).state;
+  const want = { "Jammu & Kashmir": "JM", "Jammu and Kashmir": "JM", Jharkhand: "JK", Delhi: "ND", "NEW DELHI": "ND", Odisha: "OR", Orissa: "OR", Chhattisgarh: "CG", Chattisgarh: "CG", Uttarakhand: "UL", "Uttar Pradesh": "UP", Puducherry: "PO", "Andaman & Nicobar Islands": "AN", "tamil nadu ": "TN", Bihar: "BH" };
+  for (const [name, c] of Object.entries(want)) assert.equal(code(name), c, name);
+  for (const bad of ["Ladakh", "", undefined, "constructor"]) assert.throws(() => code(bad), /state/);
+});
+
+test("every occupation the form offers has its UCC code and its FATCA code and type", () => {
+  const want = { student: "07 07 O", employed: "02 02 S", "self-employed": "01 01 B", freelancer: "01 01 B", unemployed: "08 08 O", "business owner": "01 01 B", "government employee": "02 44 S", "private sector employee": "02 41 S", homemaker: "06 06 O", retired: "05 05 O", intern: "08 08 O", other: "08 08 O" };
+  for (const [occupation, codes] of Object.entries(want)) {
+    const f = n.fatcaPayload({ ...PERSON, occupation });
+    assert.equal([n.uccPayload({ ...PERSON, occupation }).occupation_code, f.occ_code, f.occ_type].join(" "), codes, occupation);
+  }
+});
+
+test("FATCA row: all 75 documented keys, resident in India only, and no blank mandatory field", () => {
+  const f = n.fatcaPayload(PERSON);
+  assert.equal(n.FATCA_KEYS.length, 75);
+  assert.deepEqual(Object.keys(f), n.FATCA_KEYS);
+  assert.deepEqual(Object.fromEntries(Object.entries(f).filter(([, v]) => v !== "")), {
+    pan_rp: "ABCPD1234F", inv_name: "ASHA RAO", dob: "11/04/1990", tax_status: "01", data_src: "E", addr_type: "1", po_bir_inc: "NAGPUR", co_bir_inc: "IN",
+    tax_res1: "IN", tpin1: "ABCPD1234F", id1_type: "C", srce_wealt: "01", inc_slab: "33", pep_flag: "R", occ_code: "02", occ_type: "S",
+    exch_name: "O", ubo_appl: "N", sdf_flag: "Y", ubo_df: "N", log_name: "ASHA RAO",
+  });
+});
+
+test("eLOG: IST time in NSE's format; no IP, or a time without its offset, is refused", () => {
+  const at = (fatca) => n.elogPayload({ ...PERSON, fatca: { ...PERSON.fatca, ...fatca } });
+  assert.deepEqual([at({}).primary_holder_log_date, at({}).primary_holder_ip_address], ["01-JAN-27 01:40:05", "2401:4900::1"]);
+  assert.equal(at({ fatca_declared_at: "2026-07-17T16:10:39.000000+05:30" }).primary_holder_log_date, "17-JUL-26 16:10:39");
+  for (const bad of [{ fatca_declared_ip: null }, { fatca_declared_at: "2026-07-17 16:10:39" }, { fatca_declared_at: null }]) assert.throws(() => at(bad), /declaration/);
+});
+
+test("UCC: a missing or malformed answer is refused by name before anything is sent", () => {
+  const a = PERSON.address;
+  const b = PERSON.bank;
+  const bad = {
+    "client code": [{ client_code: "" }, { client_code: "ABCDEFGHIJK" }],
+    gender: [{ gender: "" }],
+    PAN: [{ pan: "" }, { pan: "ABCCD1234F" }, { pan: "ABCPD1234" }],
+    "bank account number": [{ bank: { ...b, acc_no: "" } }, { bank: { ...b, acc_no: "12AB" } }, { bank: undefined }],
+    "bank IFSC": [{ bank: { ...b, ifsc: null } }, { bank: { ...b, ifsc: "HDFC1000001" } }],
+    "date of birth": [{ dob: "" }, { dob: "1990-02-31" }, { dob: "11/04/1990" }, { dob: "2990-01-01" }],
+    "mobile number": [{ mobile: "" }, { mobile: "12345" }],
+    email: [{ email: "" }, { email: "a@b" }, { email: `${"a".repeat(50)}@b.in` }],
+    address: [{ address: { ...a, line1: " " } }],
+    city: [{ address: { ...a, city: "" } }],
+    pincode: [{ address: { ...a, pincode: "0123" } }],
+  };
+  for (const [name, cases] of Object.entries(bad)) for (const over of cases) {
+    assert.throws(() => n.uccPayload({ ...PERSON, ...over }), new RegExp(`KYC: .*${name}`), `${name} ${JSON.stringify(over)}`);
+  }
+});
+
+test("placeOrder: a lost reply is looked up once by our own reference; nothing found stays unconfirmed", async () => {
+  const place = async (answer, rows = []) => {
+    const sent = [];
+    const post = async (path, body) => {
+      sent.push(path);
+      if (path === "transaction/NORMAL") return answer();
+      assert.equal(body.member_unique_ids, "M1");
+      return { report_data: rows };
+    };
+    const out = await n.placeOrder({ type: "p", amount: 1000, mem_ord_ref_id: "M1" }, { isin: "INF579M01AV5", ucc: "WC1", post, master }).catch((e) => e);
+    return { out, sent, text: out instanceof Error ? n.orderProblem(out) : "" };
+  };
+  const lost = [() => { throw new Error("NSE unreachable: timeout"); }, () => "<html>busy</html>", () => ({ transaction_details: [] }), () => ({ transaction_details: [{ trxn_status: "" }] })];
+  const row = { member_unique_id: "M1", client_code: "WC1", order_id: 55, order_status: "VALID" };
+  for (const answer of lost) {
+    const none = await place(answer);
+    assert.match(none.text, /may still have been placed, so please do not place it again/);
+    assert.doesNotMatch(none.text, /did not accept|BSE|NSE/);
+    assert.equal(none.sent.length, 2);
+    assert.equal((await place(answer, [row])).out.data.items[0].id, "55");
+  }
+  for (const other of [{ ...row, client_code: "WC2" }, { ...row, member_unique_id: "M2" }, { ...row, order_status: "INVALID" }]) {
+    assert.ok((await place(lost[0], [other])).out instanceof Error);
+  }
+  const no = await place(() => ({ transaction_details: [{ trxn_status: "TRXN FAILED", trxn_remark: "NSE says no" }] }));
+  assert.deepEqual([no.sent.length, no.text], [1, "The exchange did not accept the order: The exchange says no"]);
+  const early = await n.placeOrder({ type: "p" }, { isin: "INF999X01ZZ9", ucc: "WC1", master }).catch(n.orderProblem);
+  assert.equal(early, "No order was placed: This scheme is not available on the exchange.");
 });

@@ -54,3 +54,28 @@ test("no bearer means no stored orders, and never a throw", () => {
     assert.deepStrictEqual(rows, []);
   });
 });
+
+test("Laravel not answering is not the same as having no orders", async () => {
+  const axios = require("axios");
+  const { storedOrders } = require("../src/mf/storedOrders");
+  const keep = axios.get;
+  const ask = (get) => ((axios.get = get), storedOrders({ headers: { authorization: "Bearer t" } }));
+  try {
+    for (const get of [async () => { throw new Error("timeout"); }, async () => ({ data: "<html>" })]) {
+      const rows = await ask(get);
+      assert.deepStrictEqual([rows.length, rows.unavailable], [0, true]);
+    }
+    assert.strictEqual((await ask(async () => ({ data: { data: [] } }))).unavailable, undefined);
+  } finally {
+    axios.get = keep;
+  }
+});
+
+test("a second row for the same NSE order never counts its units twice", () => {
+  const { heldLots } = require("../src/mf/storedOrders");
+  const row = (over) => ({ id: 1, terminal: "NSE", status: "completed", type: "Purchase", units: 100, amount: 1000, isin: "INF1", folio: "9", ...over });
+  const units = (rows, terminal) => heldLots(rows, terminal).reduce((a, r) => a + r.units, 0);
+  assert.strictEqual(units([row({ status: "pending", units: null }), row(), row()]), 100);
+  assert.strictEqual(units([row(), row({ id: 2 })]), 200);
+  assert.strictEqual(units([row({ terminal: "BSE" }), row({ terminal: "BSE" })], "BSE"), 200, "BSE rows are left as they were");
+});

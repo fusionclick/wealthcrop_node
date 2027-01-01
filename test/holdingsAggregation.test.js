@@ -9,6 +9,9 @@ const { describe, it, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 
 const controller = require("../src/controllers/StarMFController");
+// The NAV store would log in to BSE, and read AMFI, to price the holdings.
+const axios = require("axios");
+axios.get = axios.post = async () => { throw new Error("stub"); };
 
 const realHandle = controller.handleTrxnRequest;
 

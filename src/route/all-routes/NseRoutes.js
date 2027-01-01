@@ -1,53 +1,15 @@
-// QA B3 — what an investor must have on NSE before an order or SIP can fall back there:
-// their UCC (same client code as BSE) and, for SIPs, an NSE auto-debit mandate. Each returns
-// the NSE link the investor opens to approve it. Behind the same live-exchange gate as every
+// QA B3 — the NSE auto-debit mandate an investor needs before a SIP can fall back there. It
+// returns the NSE link the investor opens to approve it. (Their NSE account is opened by
+// add_ucc, together with the BSE one.) Behind the same live-exchange gate as every
 // other exchange write: NSE has no test server, so nothing here runs until that gate opens.
 const router = require("express").Router();
 const { requireInvestor, requireMatchingUcc, requireLiveBse } = require("../../middleware/requireInvestor");
 const nse = require("../../mf/nseOrders");
 const { recordMandate, storedMandates } = require("../../mf/mandate");
-const { investorMobile } = require("../../mf/order");
 
 const auth = [requireLiveBse, requireInvestor, requireMatchingUcc];
-const fail = (res, e) => res.status(502).json({ status: "error", exchange: "NSE", message: e.message });
+const fail = (res, e) => res.status(502).json({ status: "error", exchange: "NSE", message: nse.neutral(e.message) });
 const bankOf = (inv) => (inv?.bank_accounts || [])[0] || {};
-
-/** addUcc's input shape, from the investor record Laravel already holds. */
-function uccInput(inv, ucc) {
-  const p = inv?.profile || {};
-  const [first = "", ...rest] = String(inv?.name || p.fname || "").trim().split(/\s+/);
-  const b = bankOf(inv);
-  return {
-    client_code: ucc,
-    first_name: first,
-    middle_name: rest.length > 1 ? rest.slice(0, -1).join(" ") : "",
-    last_name: rest.length ? rest[rest.length - 1] : "",
-    dob: p.dob,
-    gender: p.gender,
-    occupation: p.occupation,
-    pan: p.pan_number,
-    mobile: investorMobile(inv) || "",
-    email: inv?.email,
-    dp_id: inv?.kyc?.dp_id,
-    client_id: inv?.kyc?.client_id,
-    address: { line1: p.address_line1, line2: p.address_line2, city: p.city, state: p.state, pincode: p.pincode },
-    bank: { acc_no: b.account_number, ifsc: b.ifsc_code },
-  };
-}
-
-router.post("/ucc", ...auth, async (req, res) => {
-  try {
-    const u = uccInput(req.investor, req.ucc);
-    if (!/^[A-Z]{5}\d{4}[A-Z]$/i.test(String(u.pan || "")) || !u.bank.acc_no || !u.bank.ifsc) {
-      return res.status(400).json({ status: "error", message: "PAN and a bank account are needed to register on NSE." });
-    }
-    const reg = await nse.registerUcc(u);
-    const link = await nse.authLink({ productType: "CL_ACT", productRefId: req.ucc }).catch(() => "");
-    return res.json({ status: "success", exchange: "NSE", data: { reg_id: reg.reg_id, approval_link: link } });
-  } catch (e) {
-    return fail(res, e);
-  }
-});
 
 router.post("/mandate", ...auth, async (req, res) => {
   const amount = Number(req.body?.data?.amount);
@@ -86,4 +48,3 @@ router.post("/mandate/status", requireInvestor, requireMatchingUcc, async (req, 
 });
 
 module.exports = router;
-module.exports.uccInput = uccInput;

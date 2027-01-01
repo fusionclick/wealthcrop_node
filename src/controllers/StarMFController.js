@@ -1,4 +1,4 @@
-const { configData, IS_BSE_DEMO, bseHttpsAgent } = require("../config");
+const { configData, IS_BSE_DEMO, isBseDemo, bseHttpsAgent } = require("../config");
 const axios = require("axios");
 const StarMFService = require("bse-starmfv2-sdk");
 const { isTransactable, mapScheme, pickScheme, navLookup, calcReturns, buildChartSeries, fundProfile, ratiosFromSeries, peerRiskRatios, parseListQuery, listCacheKey, getListCache, setListCache, schemeTransactions, returnsBoth, rollingReturns, alphaBeta, lockInFromYears, effectiveLockIn, minSources } = require("../mf/scheme");
@@ -51,12 +51,14 @@ const { getDistributor, cachedDistributor } = require("../mf/distributor");
 const { getRiskPolicy } = require("../mf/riskPolicy");
 const { checkApproval } = require("../mf/approval");
 const { getLimits, applyFloor } = require("../mf/platformLimits");
-const { storedOrders, orderKey, statusChanges, reportStatusChanges, recordOrder, pageOrders } = require("../mf/storedOrders");
+const { storedOrders, orderKey, orderState, statusChanges, heldLots, lotsIn, reportStatusChanges, recordOrder, pageOrders } = require("../mf/storedOrders");
 const { getHoldings } = require("../mf/holdings");
 const { mapBseErrors } = require("../mf/bseFieldErrors");
 const nse = require("../mf/nseOrders");
+const { nseUpdates } = require("../mf/nseStatus");
 const { configured: nseConfigured } = require("../mf/nse");
 const { bseUnavailable, bseNeverConnected } = nse;
+const { getRouting, purchaseVenues, nseBackup } = require("../mf/exchangeRouting");
 const orderRequestData = require("../requestData/orderRequestData");
 const nftRequestData = require("../requestData/nftRequestData");
 const schemeRequestData = require("../requestData/schemeRequestData");
@@ -103,6 +105,8 @@ const BSE_FIELD_CODES = {
   "ucc:id_not_exist":
     "Your account is not approved for transactions yet. The exchange has registered your UCC but has not activated it, so orders cannot be placed until it does.",
 };
+// Switch, SWP and STP exist only on BSE, so units NSE holds cannot take them.
+const NOT_FOR_HOLDING = "Switches and scheduled withdrawals or transfers are not available for these units yet. You can redeem them instead. Nothing was placed.";
 const bseMessages = (r) =>
   (Array.isArray(r?.messages) ? r.messages : [])
     .map((m) => {
@@ -128,7 +132,7 @@ const bseFailure = (r) => {
   const items = Array.isArray(r?.data?.items) ? r.data.items : [];
   const bad = items.find((i) => /error|fail|reject/.test(String(i?.status ?? "").toLowerCase()));
   if (s !== "error" && s !== "failure" && s !== "failed" && !bad) return null;
-  return String(
+  return nse.neutral(
     r?.message || bseMessages(r) || bad?.message || bad?.remarks || r?.data?.message || "The exchange rejected the request"
   );
 };
@@ -136,13 +140,24 @@ const bseFailure = (r) => {
 // ponytail: BSE ka asli reason nikalta hai — UI aur logs dono `message` padhte hain
 const bseMessage = (error) => {
   const d = error?.response?.data;
-  return String(
+  return nse.neutral(
     // messages[] BSE ki asli shakl hai; iske bagair axios ka "Request failed with
     // status code 400" bacha reh jata hai, jo user ko kuch nahi batata.
     d?.message || bseMessages(d) || d?.data?.message || d?.errors?.[0]?.message ||
     error?.message || error?.code || "Request to the exchange failed"
   );
 };
+
+/** A refusal for the log: which field and why, never the values the investor gave. */
+const bseRefusal = (error) =>
+  (Array.isArray(error?.response?.data?.messages) ? error.response.data.messages : []).map((m) => `${m?.field}: ${m?.errcode}`).join("; ") || error?.response?.status || error?.message;
+
+/** An exchange payload for the log, without what identifies the investor or their accounts. */
+const PRIVATE = /(^|_)(pan|vpa|dob)(_|$)|identifier_number|tax_id_no|mob|phone|contact_number|email|acc_no|acc_num|account_n|^bank_account$|dp_id|client_id|address_line|(first|middle|last|client|holder)_name/i;
+const masked = (body) => String(JSON.stringify(body, (k, v) => (v && typeof v !== "object" && PRIVATE.test(k) ? "***" : v), 2));
+
+/** An NSE step that stopped before anything was sent. */
+const unsent = (message) => Object.assign(new Error(message), { notSent: true });
 
 const cell = (v) => String(v ?? "").trim();
 
@@ -385,8 +400,120 @@ class StarMFController {
     }
   };
 
-  // Direct Axios BSE Add UCC
+  /**
+   * NSE has no test server: every NSE call is on the live exchange. So a server pointed at BSE's
+   * demo host never opens, or trades on, an NSE account.
+   */
+  onNse = () => nseConfigured() && !isBseDemo(configData.baseUrl);
+
+  /**
+   * Owner 2027-01-01 — in production onboarding opens the NSE account only, and no account request
+   * goes to BSE, whatever its base URL is: the add_ucc payload still holds answers nobody gave.
+   * BSE going live = make this return false. Onboarding then opens both, and an investor who has a
+   * code gets the missing BSE account the next time addUcc runs for them.
+   */
+  bseAccountsClosed = () => process.env.NODE_ENV === "production";
+  /** May NSE accounts be opened and read? Accounts only: orders, SIPs and payments go by onNse. */
+  nseAccounts = () => this.onNse() || (this.bseAccountsClosed() && nseConfigured());
+
+  /**
+   * One verdict from both exchanges. `bse`: its kyc_status, "unknown" when BSE did not answer, null
+   * when it has no account. Active on either is enough; a missing answer is never "pending".
+   */
+  kycAcross = (bse, nseStatus) =>
+    bse === "verified" || nseStatus === "active" ? "verified"
+    : bse === "unknown" || nseStatus === "unknown" ? "unknown"
+    : bse || (nseStatus === "pending" ? "pending" : "unknown");
+
+  /**
+   * What to answer instead of sending add_ucc, or null to send it: only for a code BSE does not
+   * have, or whose record BSE rejected. Sent over a working account it restarts verification, and
+   * the browser picks the code, so a new one that is already taken must be under this PAN.
+   */
+  async bseHas(code, pan, stored) {
+    delete this._uccCache[code];
+    const record = await this.lookupUcc(code);
+    if (record === null) return { code: 502, body: { status: "error", error: "Could not read this UCC from the exchange" } };
+    if (!record) return null;
+    const owner = uccPan(record);
+    if (owner && pan ? owner !== pan : !stored) {
+      return { code: 403, body: { status: "error", message: "This client code belongs to another account. Please contact support." } };
+    }
+    if (String(record.ucc_status || "").trim().toUpperCase() === "REJECTED") return null;
+    return { code: 200, body: { status: "success", data: { client_code: code }, kyc: kycFromUcc(record, code, IS_BSE_DEMO) } };
+  }
+
+  /**
+   * Client 2027-01-01 — one onboarding opens the investor's account on BSE and on NSE, under the
+   * same client code. BSE validates first:
+   *   - BSE says the details are wrong (400), or the code is someone else's (403): nothing goes to NSE.
+   *   - BSE accepts: NSE is opened too; NSE failing does not undo BSE.
+   *   - BSE does not answer: NSE alone is enough to continue.
+   * Called again for an investor who has a code, it opens only the account that is missing.
+   * While bseAccountsClosed, NSE is the only account.
+   */
   addUcc = async (req, res) => {
+    // Laravel waits 60 s for this answer.
+    const until = Date.now() + 55000;
+    const stored = investorUcc(req.investor);
+    req.body = {
+      ...req.body,
+      // The KYC page sends no mobile; the investor's own record has it. Their PAN is the stored one.
+      mobile: req.body?.mobile || investorMobile(req.investor),
+      pan: investorPan(req.investor) || req.body?.pan,
+      ...(stored ? { client_code: stored } : {}),
+    };
+
+    // Two tabs, or a reload after a lost reply, bring a new code for the same person: keep the first,
+    // or they get two accounts. ponytail: in memory, a restart forgets it; Laravel's pending_ucc_code
+    // is the durable place if that ever matters.
+    const pan = String(req.body.pan || "").trim().toUpperCase();
+    if (!stored && pan && req.body.client_code) req.body.client_code = this._codeFor[pan] ||= req.body.client_code;
+
+    const closed = this.bseAccountsClosed();
+    let bse = closed ? { code: 502, body: { status: "error" } } : stored ? await this.bseHas(stored, investorPan(req.investor), true) : null;
+    if (!bse) {
+      bse = await new Promise((resolve, reject) => {
+        const reply = (code) => ({ json: (body) => resolve({ code, body }) });
+        this.addUccBse(req, { ...reply(200), status: reply }).catch(reject);
+      });
+      delete this._uccCache[req.body.client_code];
+    }
+    if (bse.code === 400 || bse.code === 403 || !this.nseAccounts()) return res.status(bse.code).json(bse.body);
+
+    const b = req.body;
+    // Admin onboarding (requireService) has no investor behind it, only the body.
+    const investor = req.investor || {
+      name: [b.first_name, b.middle_name, b.last_name].filter(Boolean).join(" "),
+      email: b.email,
+      phone: b.mobile,
+      profile: { ...b.fatca, dob: b.dob, gender: b.gender, occupation: b.occupation, pan_number: b.pan, address_line1: b.address?.line1, address_line2: b.address?.line2, city: b.address?.city, state: b.address?.state, pincode: b.address?.pincode },
+      bank_accounts: [{ account_number: b.bank?.acc_no, ifsc_code: b.bank?.ifsc }],
+    };
+    const account = await nse.openAccount(nse.uccInput(investor, b.client_code), { existing: Boolean(stored), until });
+    if (account.status === "failed") delete this._codeFor[pan];
+    if (bse.code < 400) {
+      const kyc = bse.body.kyc && { ...bse.body.kyc, kyc_status: this.kycAcross(bse.body.kyc.kyc_status, account.status) };
+      return res.json({ ...bse.body, ...(kyc ? { kyc } : {}), nse: account });
+    }
+    // "missing" only when BSE certainly has no account; after a lost reply it may have one.
+    const bse_account = closed ? "not_live" : bse.body.not_sent ? "missing" : "unknown";
+    if (account.status !== "active" && account.status !== "pending") {
+      // No client code in here: Laravel would store it as registered.
+      if (closed) return res.status(account.status === "failed" ? 422 : 502).json({ status: "error", message: account.message, bse_account, nse: account });
+      return res.status(bse.code).json({ ...bse.body, nse: account });
+    }
+    return res.json({
+      status: "success",
+      data: { client_code: b.client_code },
+      kyc: { ucc: b.client_code, ucc_status: null, kyc_status: this.kycAcross(bse_account === "unknown" ? "unknown" : null, account.status), reasons: [] },
+      bse_account,
+      nse: account,
+    });
+  };
+
+  // Direct Axios BSE Add UCC
+  addUccBse = async (req, res) => {
     const {
       client_code,
       first_name,
@@ -445,6 +572,14 @@ class StarMFController {
     if (!normalizeMobile(mobile)) {
       return res.status(400).json({ error: 'Validation failed', field: 'contact.mobile', message: 'A valid investor mobile number is required.' });
     }
+    // BSE registers a demat account here, and a made-up number may be someone else's.
+    if (!String(dp_id || "").trim() || !String(client_id || "").trim()) {
+      return res.status(400).json({ error: 'Validation failed', field: 'depository', message: 'Your demat account details (DP ID and client ID) are required.' });
+    }
+    if (!investorUcc(req.investor)) {
+      const taken = await this.bseHas(client_code, holderPan, false);
+      if (taken) return res.status(taken.code).json(taken.body);
+    }
 
     const makeRequest = async () => {
       if (!this.bseToken) {
@@ -454,7 +589,7 @@ class StarMFController {
             username: this.username,
             password: this.password
           }
-        });
+        }, { timeout: LOGIN_TIMEOUT_MS });
         this.bseToken = loginResp.data?.data?.access_token || loginResp.data?.token;
       }
 
@@ -528,8 +663,8 @@ class StarMFController {
               "depository": [
                   {
                       "depository_code": "CDSL",
-                      "dp_id": String(dp_id || "12345678"),
-                      "client_id": String(client_id || "12345678"),
+                      "dp_id": String(dp_id),
+                      "client_id": String(client_id),
                       "bank_account": bank.acc_no || "6986598569865",
                       "account_owner": "SELF"
                   }
@@ -545,7 +680,8 @@ class StarMFController {
               "fatca": [
                   {
                       "holder_rank": "1",
-                      "place_of_birth": req.body.place_of_birth || "New York City",
+                      // The investor's own answer, never a made-up one: left out when unknown.
+                      "place_of_birth": (req.investor ? req.investor.profile?.birth_place : req.body.place_of_birth) || undefined,
                       "country_of_birth": "IND",
                       "client_name": first_name || "vaibhav",
                       "investor_type": "Individual",
@@ -575,13 +711,12 @@ class StarMFController {
           }
       };
 
-      console.log("Sending to BSE Demo:", JSON.stringify(bseBody, null, 2));
-
       const response = await axios.post(`${this.bseDemoUrl}/v2/add_ucc`, bseBody, {
         headers: {
           'Authorization': `Bearer ${this.bseToken}`,
           'Content-Type': 'application/json'
-        }
+        },
+        timeout: 20000
       });
       return response.data;
     };
@@ -596,11 +731,8 @@ class StarMFController {
       // page can decide without a second hop through Laravel.
       let kyc = null;
       try {
-        if (!this.accessToken) await this.loginFunc();
-        const rec = await this.uccService.getParticularUcc(this.accessToken, {
-          data: { investor: { client_code } },
-        });
-        const record = rec?.data?.lists?.[0] || rec?.data || null;
+        delete this._uccCache[client_code];
+        const record = await this.lookupUcc(client_code, 8000);
         if (record?.ucc_status) kyc = kycFromUcc(record, client_code, IS_BSE_DEMO);
       } catch (e) {
         // Never fail a successful registration because the follow-up lookup did not answer.
@@ -623,7 +755,7 @@ class StarMFController {
           const responseData = await makeRequest();
           return res.json(responseData);
         } catch (retryError) {
-          console.error("BSE ERROR DETAILS AFTER RETRY:", JSON.stringify(retryError.response?.data, null, 2));
+          console.error("[bse] add_ucc refused after re-login:", bseRefusal(retryError));
           const retryBseMessages = retryError.response?.data?.messages || [];
           if (retryBseMessages.length > 0) {
             // Same mapper as the non-retry path below — this branch had its own slightly
@@ -633,7 +765,7 @@ class StarMFController {
           return res.status(500).json({ error: 'Failed to register the UCC with the exchange after retry', details: retryError.response?.data || retryError.message });
         }
       }
-      console.error("BSE ERROR DETAILS:", JSON.stringify(error.response?.data, null, 2));
+      console.error("[bse] add_ucc refused:", bseRefusal(error));
 
       // T1.9 — Map BSE error codes to user-friendly messages. See src/mf/bseFieldErrors.js:
       // keyed by errcode as well as msgid (alpha_special arrives as msgid 0), and it falls
@@ -643,7 +775,7 @@ class StarMFController {
         return res.status(400).json({ error: 'Exchange validation failed', errors: mapBseErrors(bseMessages), raw: bseMessages });
       }
 
-      res.status(500).json({ error: 'Failed to register the UCC with the exchange', details: error.response?.data || error.message });
+      res.status(500).json({ error: 'Failed to register the UCC with the exchange', details: error.response?.data || error.message, not_sent: bseNeverConnected(error) });
     }
   };
 
@@ -715,14 +847,15 @@ class StarMFController {
   async executeWithRetry(serviceInstance, serviceMethod, reqObj, res, transform = (response) => response, { fallback = null } = {}) {
     // QA B3 — BSE unreachable (login down, no body, or a gateway page) hands the request to
     // NSE when the caller gave a fallback. A JSON answer from BSE, rejection included, never
-    // does: BSE saying no is not BSE being down, and the same order must not go to both.
+    // does: BSE saying no is not BSE being down, and the same order must not go to both. The one
+    // exception is BSE saying this UCC cannot trade there (uccNotOnBse).
     const toNse = async (why) => {
       console.warn(`[nse] ${serviceMethod}: BSE unavailable (${why}) — routing to NSE`);
       try {
         return res.json(await fallback());
       } catch (e) {
         console.error(`[nse] ${serviceMethod} fallback failed:`, e.message);
-        return res.status(502).json({ status: "error", exchange: "NSE", message: `BSE is unreachable and NSE did not accept it: ${e.message}` });
+        return res.status(502).json({ status: "error", exchange: "NSE", message: nse.orderProblem(e) });
       }
     };
     // ponytail: pehle har request par ek naya login hota tha — extra round trip aur BSE
@@ -736,7 +869,7 @@ class StarMFController {
     }
 
     const requestData = reqObj;
-    console.log(`Payload for ${serviceMethod}:`, JSON.stringify(requestData, null, 2));
+    console.log(`Payload for ${serviceMethod}:`, masked(requestData));
 
     try {
       const response = await this[serviceInstance][serviceMethod](
@@ -744,7 +877,9 @@ class StarMFController {
         requestData
       );
       if (fallback && bseUnavailable(response)) return toNse("gateway 502/503");
-      console.log(`Response for ${serviceMethod}:`, JSON.stringify(response).slice(0, 2000));
+      // Not registered or not activated on BSE, so BSE placed nothing: use the NSE account.
+      if (fallback && this.onNse() && nse.uccNotOnBse(response)) return toNse("UCC not active on BSE");
+      console.log(`Response for ${serviceMethod}:`, masked(response).slice(0, 2000));
       const failure = bseFailure(response);
       if (failure) {
         console.error(`BSE rejected ${serviceMethod}:`, failure);
@@ -771,13 +906,13 @@ class StarMFController {
           );
           return res.json(transform(response));
         } catch (retryError) {
-          console.error(`Error in ${serviceMethod} after token refresh:`, retryError);
+          console.error(`Error in ${serviceMethod} after token refresh:`, retryError.message);
           // ponytail: message field bhi chahiye — UI isi ko padhta hai, details ko nahi
           return res.status(500).json({ status: "error", error: "Internal Server Error after token refresh", message: bseMessage(retryError), details: retryError.message });
         }
       }
       
-      console.error(`Error in ${serviceMethod}:`, error);
+      console.error(`Error in ${serviceMethod}:`, error.response?.status || "", bseMessage(error));
       if (fallback && bseNeverConnected(error)) return toNse(error.code);
       return res.status(500).json({ status: "error", error: "Internal Server Error", message: bseMessage(error), details: error.message });
     }
@@ -955,6 +1090,8 @@ class StarMFController {
 
   /** BSE link_mandate for one of the caller's SIPs, recorded in Laravel when BSE agrees. */
   async linkMandateToSip(req, mandate, regNo) {
+    // A write to BSE, also reached from the read-only mandates page.
+    if (this.bseAccountsClosed()) return false;
     const result = await this.callMandate("linkMandate", {
       data: { reg_no: String(regNo), exch_mandate_id: Number(mandate.exch_mandate_id) },
     });
@@ -1334,6 +1471,8 @@ class StarMFController {
     // not the browser's — a page that believes it holds 900 units does not make it so.
     let available = null;
     if (type === "swp" || type === "stp") {
+      const { nseLots, onBse } = await this.whereHeld(req, ucc, scheme, input.folio || input.src_folio);
+      if (nseLots.length && !onBse) return res.status(409).json({ status: "error", code: "NOT_AVAILABLE_FOR_HOLDING", message: NOT_FOR_HOLDING });
       available = await this.unitsHeld(ucc, scheme, input.folio || input.src_folio);
       if (available === 0) {
         return res.status(400).json({
@@ -1434,12 +1573,12 @@ class StarMFController {
     // QA B3 — BSE down: a SIP registers on NSE as an XSIP, paid by the investor's NSE mandate
     // (a BSE mandate id means nothing to NSE). SWP/STP stay BSE-only.
     const isin = type === "sip" ? mapScheme(target || {})?.scheme_isin : null;
-    const fallback = nseConfigured() && isin
+    const fallback = this.onNse() && isin && nseBackup(await getRouting())
       ? async () => {
           const nseMandate = (await storedMandates(req)).find((m) => m.mode === "nse_enach" && m.exch_mandate_id);
-          if (!nseMandate) throw new Error("Set up an NSE auto-debit mandate first.");
-          const [state] = await nse.mandateStatus({ ucc, mandateId: nseMandate.exch_mandate_id });
-          if (!/APPROV/i.test(String(state?.status || ""))) throw new Error("Your NSE auto-debit mandate is not approved yet.");
+          if (!nseMandate) throw unsent("Set up an auto-debit mandate for this exchange first.");
+          const [state] = await nse.mandateStatus({ ucc, mandateId: nseMandate.exch_mandate_id }).catch((e) => { throw unsent(e.message); });
+          if (!/APPROV/i.test(String(state?.status || ""))) throw unsent("Your auto-debit mandate is not approved yet.");
           const d = reqObj?.data || {};
           return nse.registerXsip(
             { frequency: d.freq, start_date: d.start_date, end_date: d.end_date, amount: d.amount, installments: d.ninstallments, folio: d.src_folio, email: req.investor?.email || "", mobile: investorMobile(req.investor) || "", member_ref: d.mem_sxp_ref_id, demat: Boolean(d.depository_acct) },
@@ -1751,10 +1890,26 @@ class StarMFController {
     }
     const ucc = req.ucc || investorUcc(req.investor);
     const scheme = await this.lookupScheme(parsed.order.scheme);
+    // Units leave through the exchange that holds them. Checked before any approval is spent.
+    const { nseLots, onBse, unknown } = buying === "p" ? { nseLots: [], onBse: false } : await this.whereHeld(req, ucc, parsed.order.scheme, parsed.order.folio);
+    if (buying === "sw" && nseLots.length && !onBse) {
+      return res.status(409).json({ status: "error", code: "NOT_AVAILABLE_FOR_HOLDING", message: NOT_FOR_HOLDING });
+    }
+    if (buying === "r" && unknown) {
+      return res.status(503).json({ status: "error", code: "HOLDING_UNKNOWN", message: "Your holdings could not be checked right now. Please try again in a few minutes. No order was placed." });
+    }
+    const sellOnNse = buying === "r" && nseLots.length > 0;
+    if (sellOnNse && onBse) {
+      return res.status(409).json({ status: "error", code: "HELD_IN_TWO_PLACES", message: "Part of this folio was bought through a different exchange, so it cannot be redeemed in one order. Please contact support. No order was placed." });
+    }
+    if (sellOnNse && !this.onNse()) {
+      return res.status(503).json({ status: "error", code: "EXCHANGE_OFF", message: "These units cannot be redeemed right now. Please try again later. No order was placed." });
+    }
     // Owner 2026-12-09 — an NFO listed only on NSE has no BSE code: the browser sends its ISIN
     // and it is bought straight on NSE. BSE never sees it, so it cannot be placed twice. A
     // purchase only, only while NSE's own master says the offer is open today.
-    const nseNfo = !scheme && buying === "p" && nseConfigured()
+    const routing = await getRouting();
+    const nseNfo = !scheme && buying === "p" && this.onNse() && routing.nse
       ? await nse.openNfo(parsed.order.scheme).catch((e) => (console.warn("[nse] nfo lookup failed:", e.message), null))
       : null;
     // QA 13.7 — the admin's Min Lumpsum, on top of the scheme's own. Only a purchase has a
@@ -1763,7 +1918,8 @@ class StarMFController {
       ? (await getLimits()).minLumpsum
       : 0;
     const nfoMin = nseNfo ? Math.max(Number(nseNfo.min_investment) || 0, houseFloor) : 0;
-    const limits = !nseNfo
+    // An NFO bought on NSE may have no BSE scheme to read limits from; its units can still be sold.
+    const limits = sellOnNse && !scheme ? { ok: true } : !nseNfo
       ? checkSchemeLimits(parsed.order, scheme, houseFloor)
       : Number(parsed.order.amount) < nfoMin ? { ok: false, error: `Minimum investment is ₹${nfoMin}` } : { ok: true };
     if (!limits.ok) {
@@ -1832,7 +1988,7 @@ class StarMFController {
         const lockIn = mapped?.lockIn || lockInFromYears(extra.lockInYears);
         if (lockIn) {
           // null = the list could not be read, which is "unknown", not "empty folio".
-          const rows = await this.heldRows(ucc, parsed.order.scheme, parsed.order.folio);
+          const rows = sellOnNse ? nseLots : await this.heldRows(ucc, parsed.order.scheme, parsed.order.folio);
           if (rows) {
             verdict = redemptionVerdict({ lockIn, rows, allUnits: Boolean(parsed.order.all_units) });
           }
@@ -1869,21 +2025,74 @@ class StarMFController {
       // redemption never passes the gate, so it stays execution-only as before.
       { ucc, memberCode: this.memberCode, mobile, euin: req.rmEuin || "" }
     );
+    const isin = nseNfo?.scheme_isin || nseLots[0]?.scheme_isin || mapScheme(scheme || {})?.scheme_isin;
+    // An order NSE took is recorded here, with its exchange: not every screen passes that on,
+    // and payment and cancel go wherever the record says. The browser's own record is then a no-op.
+    const onNse = async (place) => {
+      const out = await place(normalized, { isin, ucc, euin: req.rmEuin || "" });
+      const item = out.data.items[0];
+      // "All units" carries no amount: what those units cost, when Laravel knows, else the browser records it.
+      const amount = normalized.amount || Math.round(netUnits(nseLots, "amount") * 100) / 100;
+      // A redemption is recorded even when its amount is not known: without this row the browser's own
+      // post would be the first record of it.
+      if (item.id && (amount > 0 || orderType === "r")) {
+        const mapped = mapScheme(scheme || {}) || {};
+        await recordOrder(req, {
+          bse_order_id: item.id,
+          mem_ord_ref_id: item.mem_ord_ref_id,
+          scheme_name: nseNfo?.scheme_name || nseLots[0]?.src_scheme_name || mapped.name || String(parsed.order.scheme),
+          scheme_bse_code: nseNfo ? null : nseLots.length ? nseLots[0].scheme_bse_code || null : String(parsed.order.scheme),
+          scheme_isin: isin,
+          scheme_category: nseNfo?.category || mapped.category || null,
+          folio: String(parsed.order.folio || "") || null,
+          inv_amo: amount,
+          order_type: orderType === "r" ? "redeem" : "purchase",
+          terminal: "NSE",
+        });
+      }
+      // NSE may hold a redemption until the investor approves it. "" when it gives no link: the
+      // order is placed either way.
+      if (orderType === "r") out.approval_link = item.id ? await nse.approvalLink(item.id, undefined, "RED") : "";
+      return out;
+    };
+    if (sellOnNse) {
+      try {
+        return res.json(await onNse(nse.placeFirst));
+      } catch (e) {
+        console.error("[nse] redemption failed:", e.message);
+        return res.status(502).json({ status: "error", exchange: "NSE", message: nse.orderProblem(e) });
+      }
+    }
     if (nseNfo) {
       try {
-        return res.json(await nse.placeOrder(normalized, { isin: nseNfo.scheme_isin, ucc, euin: req.rmEuin || "" }));
+        return res.json(await onNse(nse.placeOrder));
       } catch (e) {
         console.error("[nse] nfo order failed:", e.message);
-        return res.status(502).json({ status: "error", exchange: "NSE", message: `NSE did not accept the order: ${e.message}` });
+        return res.status(502).json({ status: "error", exchange: "NSE", message: nse.orderProblem(e) });
       }
     }
     const reqObj = { data: { orders: [normalized] } };
+    // Client 2027-01-01 — Admin → Exchange Routing decides where a purchase goes.
+    const venues = orderType === "p" ? purchaseVenues(routing).filter((v) => v === "bse" || (isin && this.onNse())) : ["bse"];
+    if (!venues.length) {
+      return res.status(503).json({ status: "error", code: "EXCHANGE_OFF", message: "New purchases in this fund are not available right now. No order was placed." });
+    }
+    if (venues[0] === "nse") {
+      try {
+        return res.json(await onNse(nse.placeFirst));
+      } catch (e) {
+        console.error("[nse] primary order failed:", e.message);
+        if (!e.notSent || !venues.includes("bse")) {
+          return res.status(502).json({ status: "error", exchange: "NSE", message: nse.orderProblem(e) });
+        }
+      }
+      return this.handleTrxnRequest("purchaseNewOrder", reqObj, res);
+    }
     // QA B3 — BSE down: the same purchase/redemption goes to NSE under the same UCC. A switch
-    // stays BSE-only (NSE's SWITCH API is separate and not wired).
-    const isin = mapScheme(scheme || {})?.scheme_isin;
-    const fallback = nseConfigured() && isin && (orderType === "p" || orderType === "r")
-      ? () => nse.placeOrder(normalized, { isin, ucc, euin: req.rmEuin || "" })
-      : null;
+    // stays BSE-only (NSE's SWITCH API is separate and not wired), and so does a redemption of units
+    // Laravel knows BSE allotted.
+    const backup = orderType === "p" ? venues.includes("nse") : orderType === "r" && !onBse && this.onNse() && isin && nseBackup(routing);
+    const fallback = backup ? () => onNse(nse.placeOrder) : null;
     return this.handleTrxnRequest("purchaseNewOrder", reqObj, res, undefined, { fallback });
   };
   updatePurchaseOrder = async (req, res) => {
@@ -1928,6 +2137,19 @@ class StarMFController {
     // Audit #18 — net of what was sold. Adding every row counted a redemption's units as
     // still held (QA1000002 read 523.867 units for the 366.697 the portfolio shows).
     return Math.max(0, Math.round(netUnits(mine) * 1000) / 1000);
+  }
+
+  /**
+   * Which exchange holds a folio's units. `nseLots`: what NSE allotted and is still held, from
+   * Laravel, the only record of it. `onBse`: BSE holds some too, by its own list when that matters
+   * and can be read, else by Laravel's orders. Both empty = not known here, which refuses nothing.
+   * `unknown`: Laravel did not answer, so NSE may hold it and a redemption has to wait.
+   */
+  async whereHeld(req, ucc, schemeCode, folio) {
+    const stored = await storedOrders(req);
+    const nseLots = lotsIn(heldLots(stored), schemeCode, folio);
+    const units = nseLots.length ? await this.unitsHeld(ucc, schemeCode, folio) : null;
+    return { nseLots, unknown: Boolean(stored.unavailable), onBse: units === null ? lotsIn(heldLots(stored, "BSE"), schemeCode, folio).length > 0 : units > 0 };
   }
 
   /**
@@ -2008,11 +2230,19 @@ class StarMFController {
       // ponytail: order_list `data.lists` deta hai, `items` nahi — success response se
       // confirmed. Purane keys fallback ke taur par rakhe hain.
       const HELD = new Set(["ALLOTTED", "ACCEPTED", "PAID"]);
-      const rows = result?.data?.lists ?? result?.data?.items ?? result?.items;
-      if (result?._status >= 400 || result?.status === false || ["error", "failed", "failure"].includes(String(result?.status).toLowerCase()) || !Array.isArray(rows)) {
+      // What NSE allotted is not in BSE's list; Laravel's orders are the only record of it.
+      const stored = await storedOrders(req);
+      const nseLots = heldLots(stored);
+      // BSE refusing because this UCC is not active there, for an investor with no BSE order that
+      // completed, means BSE holds nothing. Any other failure stays a failure: half a portfolio
+      // would read as the other half sold.
+      const nseOnly = nseLots.length > 0 && nse.uccNotOnBse(result?.detail) && !stored.some((o) => o.terminal !== "NSE" && orderState(o.status) === "completed");
+      const rows = nseOnly ? [] : result?.data?.lists ?? result?.data?.items ?? result?.items;
+      if (!nseOnly && (result?._status >= 400 || result?.status === false || ["error", "failed", "failure"].includes(String(result?.status).toLowerCase()) || !Array.isArray(rows))) {
         return res.status(502).json({ status: "error", message: "Holdings from the exchange are unavailable. The last reported snapshot has not been cleared." });
       }
-      const items = rows.filter((o) => !o?.status || HELD.has(String(o.status).toUpperCase()));
+      const bseItems = rows.filter((o) => !o?.status || HELD.has(String(o.status).toUpperCase()));
+      const items = [...bseItems, ...nseLots];
       // order_list names the scheme but never its category, so every row used to fall back
       // to the literal "Mutual Fund" and the portfolio allocation pie drew one slice —
       // technically true, useless as a chart. The master index already holds the real
@@ -2110,7 +2340,7 @@ class StarMFController {
         });
       // ponytail: unpaid orders holding nahi hain, magar UI ko farq batana hai —
       // "kuch invest hi nahi kiya" aur "payment adhoori hai" ek jaisa nahi dikhna chahiye.
-      const pending = rows.length - items.length;
+      const pending = rows.length - bseItems.length + stored.filter((o) => o.terminal === "NSE" && /^pending$/i.test(o.status)).length;
       return res.json({ status: "success", data: { holdings, count: holdings.length, pending } });
     } catch (error) {
       return res.status(500).json({ status: "error", message: error.message });
@@ -2188,7 +2418,8 @@ class StarMFController {
 
   /**
    * Roadmap 3.1 / QA B2 — Laravel's scheduled poll (orders:poll). For each UCC it sends the
-   * orders it still holds as unsettled; we read BSE's list for that UCC and answer with the
+   * orders it still holds as unsettled; we read BSE's list for that UCC (NSE's reports for the
+   * orders NSE took, mf/nseStatus.js) and answer with the
    * updates Laravel should record, computed exactly as orderHistory computes them.
    * ponytail: one UCC at a time, so a batch of 50 is at most 100 order_list calls in sequence.
    */
@@ -2197,14 +2428,32 @@ class StarMFController {
     if (!Array.isArray(items) || items.length > 50) {
       return res.status(422).json({ status: "error", message: "items must be an array of at most 50 UCCs." });
     }
+    // Each order is asked about only at the exchange that took it.
+    const held = (onNse) => items
+      .map((item) => ({
+        ucc: String(item?.ucc || "").trim(),
+        stored: (Array.isArray(item?.orders) ? item.orders : []).filter((o) => (o?.terminal === "NSE") === onNse),
+      }))
+      .filter((i) => i.ucc && i.stored.length);
     const updates = [];
-    for (const item of items) {
-      const ucc = String(item?.ucc || "").trim();
-      const stored = Array.isArray(item?.orders) ? item.orders : [];
-      if (!ucc || !stored.length) continue;
-      const changes = statusChanges(stored, await this.bseOrderList(ucc));
-      if (changes.length) updates.push({ ucc, updates: changes });
-    }
+    const until = Date.now() + 75000;
+    const askBse = async () => {
+      for (const { ucc, stored } of held(false)) {
+        if (Date.now() > until) return;
+        const changes = statusChanges(stored, await this.bseOrderList(ucc));
+        if (changes.length) updates.push({ ucc, updates: changes });
+      }
+    };
+    const askNse = async () => {
+      if (this.onNse()) updates.push(...(await nseUpdates(held(true), { until })));
+    };
+    // One exchange failing, or hanging, must not lose what the other said: Laravel waits 120 s, so
+    // at 100 s it gets what there is and the next run asks again.
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, 100000)));
+    const logged = (e) => console.error("[orders] poll failed:", e.message);
+    await Promise.race([Promise.all([askBse().catch(logged), askNse().catch(logged)]), late]);
+    clearTimeout(timer);
     return res.json({ status: "success", data: { updates } });
   };
 
@@ -2230,13 +2479,15 @@ class StarMFController {
       // Merged here rather than in either page: both already call this endpoint, so the
       // fix lands once instead of twice, and every future caller inherits it.
       const stored = await storedOrders(req);
+      // An order NSE took is never matched with BSE's list, even if the two ids were the same.
+      const atBse = stored.filter((o) => o.terminal !== "NSE");
       // Audit #48 — status sync without a cron. BSE has just said where each order stands, so
       // any stored order it has settled (allotted / rejected / cancelled) is reported to
       // Laravel, which records it and tells the investor once per change. Not awaited: a page
       // load must not wait on an email being sent.
-      reportStatusChanges(req, statusChanges(stored, orders)).catch(() => {});
+      reportStatusChanges(req, statusChanges(atBse, orders)).catch(() => {});
       const known = new Set(orders.map((o) => orderKey(o)));
-      const storedById = new Map(stored.filter((r) => r.id != null).map((r) => [String(r.id), r]));
+      const storedById = new Map(atBse.filter((r) => r.id != null).map((r) => [String(r.id), r]));
       for (const o of orders) {
         // A row BSE names only by its scheme code takes the name the investor saw when it
         // was placed, which Laravel kept (Audit #11: a basket leg read as a bare code).
@@ -2244,7 +2495,7 @@ class StarMFController {
         if (mine?.scheme_name && (!o.scheme_name || o.scheme_name === o.scheme_bse_code)) o.scheme_name = mine.scheme_name;
       }
       for (const row of stored) {
-        if (!known.has(orderKey(row))) orders.push(row);
+        if (row.terminal === "NSE" || !known.has(orderKey(row))) orders.push(row);
       }
 
       // Newest first. Rows with no date sink to the bottom rather than jumbling the top.
@@ -2292,10 +2543,10 @@ class StarMFController {
       try {
         await nse.cancelOrder({ ucc: req.ucc, orderId: id, remarks: input.remark || "Cancelled by investor" });
       } catch (e) {
-        return res.status(502).json({ status: "error", exchange: "NSE", message: e.message });
+        return res.status(502).json({ status: "error", exchange: "NSE", message: nse.neutral(e.message) });
       }
       await reportStatusChanges(req, [
-        { bse_order_id: Number(id), state: "cancelled", bse_status: "CANCELLED", remarks: "Cancelled by investor" },
+        { bse_order_id: Number(id), state: "cancelled", terminal: "NSE", bse_status: "CANCELLED", remarks: "Cancelled by investor" },
       ]);
       return res.json({ status: "success", message: "Order cancelled.", data: null });
     }
@@ -2306,7 +2557,7 @@ class StarMFController {
     if (failure) return res.status(502).json({ status: "error", message: failure });
 
     await reportStatusChanges(req, [
-      { bse_order_id: Number(id), state: "cancelled", bse_status: "CANCELLED", remarks: "Cancelled by investor" },
+      { bse_order_id: Number(id), state: "cancelled", terminal: "BSE", bse_status: "CANCELLED", remarks: "Cancelled by investor" },
     ]);
     return res.json({ status: "success", message: "Order cancelled.", data: result?.data ?? null });
   };
@@ -2336,21 +2587,31 @@ class StarMFController {
   // ponytail: 60s TTL — UCC verify hone par cache khud bhool jaye, warna "pending"
   // hamesha ke liye chipak jata hai aur theek hone ke baad bhi order rukta rehta hai.
   _uccCache = {};
-  async lookupUcc(ucc) {
+  _codeFor = {};
+  async lookupUcc(ucc, timeout = 15000) {
     if (!ucc) return null;
     const hit = this._uccCache[ucc];
     if (hit && Date.now() < hit.exp) return hit.data;
     let info = null;
+    // false = BSE answered that it has no such code; null = BSE did not tell us.
+    const noSuchCode = (body) => Array.isArray(body?.messages) && body.messages.some((m) => /^(record_not_found|id_not_exist)$/.test(m?.errcode));
+    const ask = () => axios.post(
+      `${this.bseDemoUrl}/v2/get_ucc`,
+      { data: { member_code: { member_id: this.memberCode }, investor: { client_code: ucc } } },
+      { headers: { Authorization: `Bearer ${this.accessToken}` }, timeout }
+    );
+    const login = async (resp) => { if ((await resp)?.status === "error") throw new Error("Exchange login unavailable"); };
     try {
-      if (!this.accessToken) await this.loginFunc();
-      const { data } = await axios.post(
-        `${this.bseDemoUrl}/v2/get_ucc`,
-        { data: { member_code: { member_id: this.memberCode }, investor: { client_code: ucc } } },
-        { headers: { Authorization: `Bearer ${this.accessToken}` }, timeout: 15000 }
-      );
-      info = data?.data || null;
+      if (!this.accessToken) await login(this.loginFunc());
+      const { data } = await ask().catch(async (e) => {
+        if (e.response?.status !== 401) throw e;
+        await login(this.refreshToken());
+        return ask();
+      });
+      info = noSuchCode(data) ? false : data?.data || null;
     } catch (error) {
       console.error("UCC lookup failed:", bseMessage(error));
+      if (noSuchCode(error.response?.data)) info = false;
     }
     this._uccCache[ucc] = { data: info, exp: Date.now() + 60000 };
     return info;
@@ -2375,7 +2636,29 @@ class StarMFController {
     // baad ka null bhi cache hota hai aur "Check again" ek minute tak wahi purana jawab
     // dohrata rehta. Order path ka cache waise hi rehta hai.
     delete this._uccCache[req.ucc];
-    const record = await this.lookupUcc(req.ucc);
+    // Client 2027-01-01 — the investor's NSE account counts too: active on either exchange is enough
+    // to invest, because an order BSE cannot take goes to NSE.
+    const closed = this.bseAccountsClosed();
+    const [record, onNse] = await Promise.all([
+      closed ? false : this.lookupUcc(req.ucc),
+      this.nseAccounts() ? nse.clientStatus(req.ucc).catch((e) => ({ status: "unknown", message: e.message, pan: "" })) : null,
+    ]);
+    const nsePan = onNse?.pan || "";
+    if (nsePan && investorPan(req.investor) && nsePan !== investorPan(req.investor)) {
+      console.warn("[kyc] NSE client PAN mismatch", { ucc: req.ucc, investor: req.investor?.id });
+      return res.status(403).json({ status: "error", message: "This UCC belongs to a different PAN" });
+    }
+    // Only an account that NSE itself puts under this investor's PAN may verify them, or be approved by them.
+    if (/^(active|pending)$/.test(onNse?.status) && !(nsePan && investorPan(req.investor))) onNse.status = "unknown";
+    const accounts = onNse && {
+      bse_account: closed ? "not_live" : record ? "open" : record === false ? "missing" : "unknown",
+      nse: { status: onNse.status, message: nse.neutral(onNse.message), approval_link: onNse.status === "pending" ? await nse.approvalLink(req.ucc) : "" },
+    };
+    // "missing" too, when BSE also said no or is closed: Laravel drops a code only on that plain answer.
+    if (!record && (/^(active|pending)$/.test(onNse?.status) || (record === false && onNse?.status === "missing"))) {
+      const kyc_status = this.kycAcross(record === null ? "unknown" : null, onNse.status);
+      return res.json({ status: "success", data: { ucc: req.ucc, ucc_status: null, kyc_status, reasons: [], checked_at: new Date().toISOString(), ...accounts } });
+    }
     if (!record) {
       // lookupUcc null deta hai chahe BSE down ho ya UCC hai hi nahi — dono ko ek hi
       // sach mat batao, log/support isi message ko padhte hain.
@@ -2387,7 +2670,7 @@ class StarMFController {
     const owner = uccPan(record);
     const mine = investorPan(req.investor);
     if (owner && mine && owner !== mine) {
-      console.warn("[kyc] UCC PAN mismatch", { ucc: req.ucc, owner, investor: req.investor?.id });
+      console.warn("[kyc] UCC PAN mismatch", { ucc: req.ucc, investor: req.investor?.id });
       return res.status(403).json({ status: "error", message: "This UCC belongs to a different PAN" });
     }
     if (!owner || !mine) {
@@ -2404,7 +2687,8 @@ class StarMFController {
       // Loud on purpose: this is the only trace that a UAT UCC was passed through.
       console.warn("[kyc] UAT host — PENDING_VERIFICATION treated as verified", { ucc: req.ucc });
     }
-    return res.json({ status: "success", data: verdict });
+    if (onNse) verdict.kyc_status = this.kycAcross(verdict.kyc_status, onNse.status);
+    return res.json({ status: "success", data: { ...verdict, ...accounts } });
   };
 
   async lookupScheme(code) {
@@ -3209,12 +3493,22 @@ class StarMFController {
         return res.status(400).json({ status: "error", message: "Payment payload is required" });
       }
       // QA B3 — an order placed on NSE is paid on NSE. Same reply shape as BSE's link.
-      if (String(req.body?.data?.exchange || "").toUpperCase() === "NSE") {
+      // A caller that does not name the exchange (basket checkout) is answered from the record.
+      let exchange = String(req.body?.data?.exchange || "").toUpperCase();
+      if (!exchange && nseConfigured()) {
+        const ids = new Set([].concat(req.body?.data?.order_ids || []).map(String));
+        const onNse = (await storedOrders(req)).filter((o) => ids.has(String(o.id)) && o.terminal === "NSE").length;
+        if (onNse && onNse < ids.size) {
+          return res.status(409).json({ status: "error", code: "MIXED_EXCHANGES", message: "These orders cannot be paid together. Pay for each order separately." });
+        }
+        if (onNse) exchange = "NSE";
+      }
+      if (exchange === "NSE") {
         try {
           const bank = (req.investor?.bank_accounts || [])[0] || {};
           return res.json(await nse.paymentLink({ ucc: req.ucc || investorUcc(req.investor), orderIds: req.body.data.order_ids || [], bank }));
         } catch (e) {
-          return res.status(502).json({ status: "error", exchange: "NSE", message: e.message });
+          return res.status(502).json({ status: "error", exchange: "NSE", message: nse.neutral(e.message) });
         }
       }
       const loginResp = await this.loginFunc();

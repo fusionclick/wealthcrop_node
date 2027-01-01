@@ -42,6 +42,13 @@ router.post("/v2/add_ucc", requireInvestor, StarMFController.addUcc);
 // Roadmap 3.4 / QA B20 — the same registration, started by an admin onboarding a client from the
 // admin panel (no investor session exists yet). Same live-BSE guard as the investor path.
 router.post("/internal/add_ucc", requireService, StarMFController.addUcc);
+// Client 2026-12-13 — one client's running SIPs for the admin order form (SIP modify / cancel).
+// Read-only, and the list is scoped to this UCC exactly as the investor's own page is.
+router.post("/internal/getAllXsp", requireService, (req, res, next) => {
+  req.ucc = String(req.body?.ucc || "").trim();
+  if (!req.ucc) return res.status(422).json({ status: "error", message: "ucc is required" });
+  return next();
+}, StarMFController.getAllXsp);
 // getAllUcc, getparticularucc, create*/update*/deactivateUcc and getAllOrders are gone: no
 // screen called them, and any logged-in investor could use them to list every investor's
 // UCC record, read another's, or send the member's demo templates (deactivate included) to BSE.
@@ -133,6 +140,19 @@ router.get("/nfos", async (req, res) => {
   }
   const taken = new Set(bse.map((n) => n.scheme_isin).filter(Boolean));
   res.json({ status: "success", data: [...bse, ...(await nse).filter((n) => !taken.has(n.scheme_isin))] });
+});
+
+// Client 2026-12-13 — the same scheme on NSE (matched by ISIN), for the admin order form. Public
+// scheme data like /scheme-details; NSE slow, down or without the scheme answers null.
+router.post("/nse-scheme", async (req, res) => {
+  const isin = String(req.body?.isin || "").trim().toUpperCase();
+  if (!/^INF[A-Z0-9]{9}$/.test(isin)) return res.status(422).json({ status: "error", message: "Supply one scheme ISIN." });
+  const { nseMaster, pickScheme } = require("../../mf/nseOrders");
+  const row = await Promise.race([
+    nseMaster().then((rows) => pickScheme(rows, isin, "p") || pickScheme(rows, isin, "r")),
+    new Promise((r) => setTimeout(r, 4000, null)),
+  ]).catch(() => null);
+  return res.json({ status: "success", data: row && { code: row.code, min: row.min, buy: row.buy, sell: row.sell } });
 });
 
 // QA B3 — NSE NMF II: the investor's NSE UCC and mandate (the fallback exchange's prerequisites).

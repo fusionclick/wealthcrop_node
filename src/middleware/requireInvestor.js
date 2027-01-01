@@ -2,18 +2,26 @@ const axios = require("axios");
 const { configData } = require("../config");
 const { uccMatches } = require("../mf/order");
 const { isBseDemo } = require("../config");
+const { configured: nseConfigured } = require("../mf/nse");
 
 // Production requests must never submit money/account changes to the UAT exchange.
 function requireLiveBse(req, res, next) {
   if (process.env.NODE_ENV !== "production") return next();
+  // Owner 2027-01-01 — onboarding is open in production, for the NSE account only: addUcc sends BSE
+  // nothing there (bseAccountsClosed). Every other exchange action is closed: the live
+  // server's BSE URL is the real one, so the demo check alone would let orders through to NSE.
+  // To open investing when BSE goes live, delete the INVESTING_CLOSED return.
+  // Exact paths: the /pg proxy shares this gate, and its path can end in anything.
+  const addUcc = ["/v2/add_ucc", "/internal/add_ucc"].includes(req.path);
+  if (addUcc && nseConfigured()) return next();
   if (isBseDemo(configData.baseUrl)) {
     return res.status(503).json({ status: "error", code: "BSE_LIVE_UNAVAILABLE", message: "Live exchange access is not configured. No exchange action was submitted." });
   }
-  if (req.path.endsWith("add_ucc")) {
+  if (addUcc) {
     // The current template invents FATCA/occupation declarations that this form never captures.
     return res.status(503).json({ status: "error", code: "LIVE_ONBOARDING_UNAVAILABLE", message: "Live onboarding requires verified investor declarations before submission." });
   }
-  return next();
+  return res.status(503).json({ status: "error", code: "INVESTING_CLOSED", message: "Investing is not open yet. Nothing was submitted to the exchange." });
 }
 
 async function requireInvestor(req, res, next) {

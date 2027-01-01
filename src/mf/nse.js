@@ -43,11 +43,13 @@ function headers() {
 }
 
 class NseError extends Error {
-  constructor(message, { status = null, body = null } = {}) {
+  constructor(message, { status = null, body = null, notSent = false } = {}) {
     super(message);
     this.name = "NseError";
     this.status = status;
     this.body = body;
+    // True only when NSE certainly placed nothing, so another exchange may take the order.
+    this.notSent = notSent;
   }
 }
 
@@ -59,7 +61,7 @@ const failed = (b) => b && typeof b === "object" && /^(f|fail|failed|failure)$/i
 
 /** POST /nsemfdesk/api/v2/<path>. Parsed JSON, or the raw text for file downloads. */
 async function nsePost(path, body, { timeout = 60000, http = axios } = {}) {
-  if (!configured()) throw new NseError("NSE is not configured (NSE_LOGIN_ID, NSE_MEMBER_CODE, NSE_MEMBER_KEY, NSE_API_SECRET).");
+  if (!configured()) throw new NseError("NSE is not configured.", { notSent: true });
   let res;
   try {
     res = await http.post(`${baseUrl()}/nsemfdesk/api/v2/${path}`, body, {

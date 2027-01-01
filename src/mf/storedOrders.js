@@ -26,6 +26,21 @@ const orderKey = (o) =>
 const TYPES = { purchase: "Purchase", redeem: "Redemption", redemption: "Redemption", sip: "SIP", switch: "Switch" };
 const normaliseType = (v) => TYPES[String(v || "").toLowerCase()] || String(v || "");
 
+/** No orders because Laravel did not answer, which is not the same as having none. */
+const unavailable = () => Object.defineProperty([], "unavailable", { value: true });
+
+/** One row per NSE order: a second row for the same order would count its units twice. */
+function oneEach(orders) {
+  const kept = new Map();
+  const nseId = (o) => (o.terminal === "NSE" && o.id != null ? String(o.id) : "");
+  for (const o of orders) {
+    const id = nseId(o);
+    const had = kept.get(id);
+    if (id && (!had || (orderState(o.status) === "completed" && orderState(had.status) !== "completed"))) kept.set(id, o);
+  }
+  return orders.filter((o) => !nseId(o) || kept.get(nseId(o)) === o);
+}
+
 async function storedOrders(req) {
   const authorization = req?.headers?.authorization;
   if (!authorization) return [];
@@ -45,12 +60,12 @@ async function storedOrders(req) {
     rows = res?.data?.data;
   } catch (err) {
     console.warn("[orders] stored orders unavailable:", err.message);
-    return [];
+    return unavailable();
   }
 
-  if (!Array.isArray(rows)) return [];
+  if (!Array.isArray(rows)) return unavailable();
 
-  return rows.map((o) => ({
+  return oneEach(rows.map((o) => ({
     id: o.bse_order_id ?? null,
     date: o.created_at || null,
     scheme_name: o.scheme_name || "",
@@ -68,7 +83,7 @@ async function storedOrders(req) {
     // Tells the UI this row has not been seen in BSE's list yet, so "pending" here means
     // "we have it, BSE has not confirmed" rather than "BSE says pending".
     source: "local",
-  }));
+  })));
 }
 
 /**
@@ -109,6 +124,7 @@ function statusChanges(stored = [], live = []) {
     out.push({
       bse_order_id: Number(row.id),
       state,
+      ...(row.terminal ? { terminal: row.terminal } : {}),
       bse_status: String(hit.status).slice(0, 40),
       remarks: String(hit.remarks || "").slice(0, 300),
       ...details,
@@ -116,6 +132,40 @@ function statusChanges(stored = [], live = []) {
   }
   return out;
 }
+
+/**
+ * The units Laravel says one exchange allotted and the investor still has, as order_list-shaped
+ * rows. Only completed orders with units count, and a folio sold down to nothing gives no rows. A
+ * sale takes off what its units cost on average, so the amount left is never negative.
+ */
+function heldLots(stored = [], terminal = "NSE") {
+  const folios = new Map();
+  for (const o of oneEach(stored)) {
+    const sell = o.type === "Redemption";
+    if ((o.terminal || "BSE") !== terminal || orderState(o.status) !== "completed" || !(o.units > 0) || !(sell || /^(Purchase|SIP)$/.test(o.type))) continue;
+    const code = String(o.scheme_bse_code || o.isin || "").trim();
+    const folio = String(o.folio || "").trim();
+    const key = `${code.toUpperCase()}|${folio}`;
+    const f = folios.get(key) || { bought: 0, cost: 0, sold: 0, rows: [] };
+    folios.set(key, f);
+    if (sell) f.sold += o.units;
+    else (f.bought += o.units), (f.cost += o.amount);
+    f.rows.push({
+      id: o.id, scheme: code, scheme_bse_code: o.scheme_bse_code, src_scheme_name: o.scheme_name, scheme_isin: o.isin, folio_num: folio,
+      status: "ALLOTTED", trxn_type: sell ? "R" : "P", amount: o.amount, units: o.units, nav: o.nav, order_date: o.date,
+    });
+  }
+  return [...folios.values()]
+    .filter((f) => f.bought - f.sold > 0.0005)
+    .flatMap((f) => f.rows.map((r) => (r.trxn_type === "R" ? { ...r, amount: (r.units * f.cost) / f.bought } : r)));
+}
+
+/** heldLots rows of one scheme (code or ISIN) and, when given, one folio. */
+const lotsIn = (lots, scheme, folio) => {
+  const want = String(scheme || "").trim().toUpperCase();
+  const inFolio = String(folio || "").trim();
+  return lots.filter((r) => [r.scheme, r.scheme_isin].some((c) => String(c || "").trim().toUpperCase() === want) && (!inFolio || r.folio_num === inFolio));
+};
 
 // BSE sends dd-mm-yyyy on some endpoints and an ISO date on others; compare as yyyy-mm-dd.
 const ymd = (v) => {
@@ -189,4 +239,4 @@ async function recordOrder(req, row) {
   }
 }
 
-module.exports = { storedOrders, orderKey, normaliseType, orderState, statusChanges, reportStatusChanges, recordOrder, pageOrders };
+module.exports = { storedOrders, orderKey, normaliseType, orderState, statusChanges, heldLots, lotsIn, reportStatusChanges, recordOrder, pageOrders };

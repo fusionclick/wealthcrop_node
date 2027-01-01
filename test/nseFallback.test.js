@@ -56,10 +56,13 @@ test("a BSE answer — accepted or rejected — never reaches NSE", async () => 
   assert.equal(called, 0);
 });
 
-test("NSE refusing as well is reported as both exchanges failing, not as success", async () => {
-  const res = await run("<html>502 Bad Gateway</html>", { fallback: async () => { throw new Error("Client not registered"); } });
+test("NSE refusing as well is a failure that names neither exchange; an unanswered NSE is not a refusal", async () => {
+  const refuse = (message, over) => async () => { throw Object.assign(new Error(message), over); };
+  const res = await run("<html>502 Bad Gateway</html>", { fallback: refuse("Client not registered on NSE", { body: {} }) });
   assert.equal(res.code, 502);
-  assert.match(res.body.message, /BSE is unreachable and NSE did not accept it: Client not registered/);
+  assert.equal(res.body.message, "The exchange did not accept the order: Client not registered on the exchange");
+  assert.match((await run("<html>502 Bad Gateway</html>", { fallback: refuse("timeout") })).body.message, /may still have been placed/);
+  assert.equal((await run("<html>502 Bad Gateway</html>", { fallback: refuse("No scheme", { notSent: true }) })).body.message, "No order was placed: No scheme");
 });
 
 test("without a fallback, behaviour is unchanged", async () => {

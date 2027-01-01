@@ -285,7 +285,7 @@ describe("Audit #49 — cancelling a pending lumpsum order", () => {
     const [payload] = sent("cancelPurchaseOrder");
     assert.deepEqual(payload.data, { id: 5001, investor: { ucc: UCC, pan_holders: ["ABCPE1234F"], holding_nature: "SI" }, remark: "Cancelled by investor" });
     const [sync] = postsTo("/bse/order-status");
-    assert.deepEqual(sync.body.updates[0], { bse_order_id: 5001, state: "cancelled", bse_status: "CANCELLED", remarks: "Cancelled by investor" });
+    assert.deepEqual(sync.body.updates[0], { bse_order_id: 5001, state: "cancelled", terminal: "BSE", bse_status: "CANCELLED", remarks: "Cancelled by investor" });
   });
 
   it("refuses an order that is not the caller's, not a purchase, or already final — before BSE", async () => {
@@ -441,7 +441,7 @@ describe("Audit #48 — reading order history reports settled orders to Laravel"
     // Not awaited by the handler (a page load does not wait on email) — give it a moment.
     for (let i = 0; i < 50 && !postsTo("/bse/order-status").length; i++) await new Promise((s) => setTimeout(s, 20));
     const [sync] = postsTo("/bse/order-status");
-    assert.deepEqual(sync.body.updates, [{ bse_order_id: 900, state: "completed", bse_status: "ALLOTTED", remarks: "" }]);
+    assert.deepEqual(sync.body.updates, [{ bse_order_id: 900, state: "completed", terminal: "BSE", bse_status: "ALLOTTED", remarks: "" }]);
   });
 });
 

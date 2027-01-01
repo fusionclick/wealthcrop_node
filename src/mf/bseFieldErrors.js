@@ -38,6 +38,7 @@ const tidy = (s) =>
   String(s || "")
     .replace(/[‘’“”]/g, '"')
     .replace(/lettersandspaces/gi, "letters and spaces")
+    .replace(/\b(NSE|BSE)\b/gi, "the exchange")
     .replace(/\s+/g, " ")
     .trim();
 

@@ -10,6 +10,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const controller = require("../src/controllers/StarMFController");
+// The last guard test goes on to the exchange call, which must never leave this machine.
+const axios = require("axios");
+axios.get = axios.post = async () => { throw new Error("stub"); };
 
 const VALID = {
   client_code: "TST1234567",
@@ -68,7 +71,7 @@ describe("add_ucc PAN guard", () => {
   });
 
   it("accepts a well-formed individual PAN, in any case, and gets past the guard", async () => {
-    // Past the guard it reaches the BSE call, which is unstubbed here and will fail — the
+    // Past the guard it reaches the BSE call, which is stubbed here to fail — the
     // point is only that it is NOT a 400 from person.pan.
     for (const pan of ["ABCPE1234F", "abcpe1234f", " ABCPE1234F "]) {
       const res = await submit(pan);
