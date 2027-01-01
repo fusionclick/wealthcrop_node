@@ -9,7 +9,7 @@
 // nothing below that WRITES has been run against NSE.
 const { isIP } = require("net");
 const { nsePost, NseError } = require("./nse");
-const { UCC_KEYS, FATCA_KEYS, EKYC_AMCS, GENDER, occupationOf, stateCode, addressLines, nomination, uccInput, isoToDmy, rowResult, lostReply, clientStatus, samePan, neutral } = require("./nseOrders");
+const { UCC_KEYS, FATCA_KEYS, EKYC_AMCS, GENDER, occupationOf, stateCode, addressLines, nomination, uccInput, panKyc, isoToDmy, rowResult, lostReply, clientStatus, samePan, neutral } = require("./nseOrders");
 const { fields, FATCA_OCC_TYPE, facts, cleanForm, formErrors, people, documentsFor, fatcaTax } = require("./nseApplicationForm");
 
 const s = (v) => (v == null ? "" : String(v).trim());
@@ -227,7 +227,10 @@ const said = (v) => (!s(v) || s(v) === "-" ? "pending" : YES.test(s(v)) ? "done"
 const exists = (v) => /^y/i.test(s(v));
 const rowsOf = (reply) => (Array.isArray(reply?.report_data) ? reply.report_data : []);
 
-/** NSE's KYC status of each holder (CLIENT_KYC_REPORT by PAN). "unknown": NSE has no row for that PAN. */
+/**
+ * NSE's KYC status of each holder (CLIENT_KYC_REPORT by PAN). A PAN without a row there gets NSE's
+ * PAN check, the one the form's personal step runs: valid is "done", anything else stays "unknown".
+ */
 async function kycReport(form, { post = nsePost } = {}) {
   const holders = people(cleanForm(form));
   const pans = holders.map((h) => h.pan).filter(Boolean);
@@ -235,10 +238,12 @@ async function kycReport(form, { post = nsePost } = {}) {
     if (e.body && /no (record|data)|not (found|exist)/i.test(e.message)) return {};
     throw e;
   }) : {};
-  return Object.fromEntries(holders.map((h) => {
+  return Object.fromEntries(await Promise.all(holders.map(async (h) => {
     const row = h.pan && rowsOf(reply).find((r) => s(r.client_pan).toUpperCase() === h.pan);
-    return [h.id, row ? { status: said(row.kyc_status), remark: maskPan(s(row.status_remark)) } : { status: "unknown", remark: "" }];
-  }));
+    if (row) return [h.id, { status: said(row.kyc_status), remark: maskPan(s(row.status_remark)) }];
+    const valid = h.pan && (await panKyc(h, { post })).status === "valid";
+    return [h.id, { status: valid ? "done" : "unknown", remark: "" }];
+  })));
 }
 
 const day = (ms) => new Date(ms + 5.5 * 3600000).toISOString().slice(0, 10).split("-").reverse().join("-");

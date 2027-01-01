@@ -288,6 +288,20 @@ test("KYC comes from NSE's KYC report: validated, failed, or unknown when NSE ha
   await assert.rejects(A.kycReport(make(), { post: timeout }), /unreachable/);
 });
 
+test("a PAN the KYC report does not list is settled by NSE's PAN check, and only a valid answer counts", async () => {
+  const says = async (check, rows = []) => {
+    const nse = fakeNse({ CLIENT_KYC_REPORT: () => ({ response_status: "S", report_data: rows }), KYC_CHECK: check });
+    return { got: (await A.kycReport(make(), nse)).primary.status, asked: nse.calls.filter(([path]) => /KYC_CHECK/.test(path)).map(([, body]) => body.pan_no) };
+  };
+  const pan = PANS.primary_holder_pan;
+  assert.deepEqual(await says(() => ({ kyc_status: "S", kyc_status_remark: "KYC Validated" })), { got: "done", asked: [pan] });
+  assert.equal((await says(() => ({ kyc_status: "F", kyc_status_remark: "NOT AVAILABLE" }))).got, "unknown");
+  assert.equal((await says(() => ({ kyc_status: "F", kyc_status_remark: "SERVICE NOT REACHABLE" }))).got, "unknown");
+  assert.equal((await says(() => { throw new Error("down"); })).got, "unknown");
+  // The report's own refusal is never overruled.
+  assert.deepEqual(await says(() => ({ kyc_status: "S" }), [{ client_pan: pan, kyc_status: "F" }]), { got: "failed", asked: [] });
+});
+
 test("after registration: fresh KYC, resend, and bank changes", async () => {
   const nse = fakeNse({
     EKYCREG: () => ({ link: "https://nse.example/ekyc", message: "" }),
