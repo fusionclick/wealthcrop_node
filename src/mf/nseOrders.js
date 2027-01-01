@@ -332,7 +332,7 @@ async function registerMandate({ ucc, amount, bank = {}, startDate, endDate, eNa
       amount: String(Number(amount) || ""),
       mandate_type: eNach ? "E" : "X",
       account_no: s(bank.account_number || bank.acc_no),
-      ac_type: s(bank.acc_type) || "SB",
+      ac_type: s(bank.account_type || bank.acc_type) || "SB",
       ifsc_code: s(bank.ifsc_code || bank.ifsc).toUpperCase(),
       micr_no: "",
       start_date: isoToDmy(startDate) || dmy(),
@@ -414,7 +414,7 @@ const FATCA_ANSWERS = {
 function uccInput(inv, ucc) {
   const p = inv?.profile || {};
   const [first = "", ...rest] = String(inv?.name || p.fname || "").trim().split(/\s+/);
-  const b = (inv?.bank_accounts || [])[0] || {};
+  const banks = inv?.bank_accounts?.length ? inv.bank_accounts.slice(0, 5) : [{}]; // the default one first
   return {
     client_code: ucc,
     first_name: first,
@@ -428,7 +428,9 @@ function uccInput(inv, ucc) {
     email: inv?.email,
     // NSE wants all three address lines; the form often has only the first.
     address: { line1: p.address_line1, line2: p.address_line2 || p.city, line3: p.state, city: p.city, state: p.state, pincode: p.pincode },
-    bank: { acc_no: b.account_number, ifsc: b.ifsc_code },
+    banks: banks.map((b) => ({ acc_no: b.account_number, ifsc: b.ifsc_code, acc_type: b.account_type, micr: b.micr_no })),
+    cheque_name: banks[0].cheque_name,
+    div_pay_mode: banks[0].div_pay_mode,
     nominees: inv?.nominees || [],
     fatca: Object.fromEntries([...Object.keys(FATCA_ANSWERS), "fatca_declared_at", "fatca_declared_ip"].map((k) => [k, p[k]])),
   };
@@ -508,13 +510,15 @@ function nomination(u) {
   });
   return { fields, bad: [...new Set(bad)] };
 }
+// Up to five banks; the first is the default one.
+const banksOf = (u) => u.banks || [u.bank || {}];
 // What NSE needs to register the account, and what a usable value looks like.
 const UCC_ANSWERS = [
   ["client code", (u) => /^[A-Z0-9]{1,10}$/i.test(s(u.client_code))],
   ["gender", (u) => GENDER[s(u.gender).toUpperCase()]],
   ["PAN", (u) => /^[A-Z]{3}P[A-Z]\d{4}[A-Z]$/i.test(s(u.pan))],
-  ["bank account number", (u) => /^\d{9,18}$/.test(s(u.bank?.acc_no))],
-  ["bank IFSC", (u) => /^[A-Z]{4}0[A-Z0-9]{6}$/i.test(s(u.bank?.ifsc))],
+  ["bank account number", (u) => banksOf(u).every((b) => /^\d{9,18}$/.test(s(b.acc_no)))],
+  ["bank IFSC", (u) => banksOf(u).every((b) => /^[A-Z]{4}0[A-Z0-9]{6}$/i.test(s(b.ifsc)))],
   ["date of birth", (u) => pastDay(u.dob)],
   ["mobile number", (u) => normalizeMobile(u.mobile)],
   ["email", (u) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s(u.email)) && s(u.email).length <= 50],
@@ -535,7 +539,6 @@ function uccPayload(u) {
   const row = Object.fromEntries(UCC_KEYS.map((k) => [k, ""]));
   const a = u.address || {};
   const [address_1, address_2] = addressLines(a);
-  const b = u.bank || {};
   const demat = !!(s(u.dp_id) && s(u.client_id));
   const nominees = nomination(u);
   const bad = [...UCC_ANSWERS.filter(([, ok]) => !ok(u)).map(([label]) => label), ...nominees.bad];
@@ -557,11 +560,15 @@ function uccPayload(u) {
     default_dp: demat ? "CDSL" : "",
     cdsl_dpid: demat ? s(u.dp_id) : "",
     cdslcltid: demat ? s(u.client_id) : "",
-    account_type_1: s(b.acc_type) || "SB",
-    account_no_1: s(b.acc_no),
-    ifsc_code_1: s(b.ifsc).toUpperCase(),
-    default_bank_flag_1: "Y",
-    div_pay_mode: "02", // direct credit
+    ...Object.assign({}, ...banksOf(u).map((b, i) => ({
+      [`account_type_${i + 1}`]: s(b.acc_type) || "SB",
+      [`account_no_${i + 1}`]: s(b.acc_no),
+      [`micr_no_${i + 1}`]: s(b.micr),
+      [`ifsc_code_${i + 1}`]: s(b.ifsc).toUpperCase(),
+      [`default_bank_flag_${i + 1}`]: i ? "N" : "Y",
+    }))),
+    cheque_name: s(u.cheque_name),
+    div_pay_mode: s(u.div_pay_mode) || "02", // direct credit
     address_1,
     address_2,
     address_3: s(a.line3),

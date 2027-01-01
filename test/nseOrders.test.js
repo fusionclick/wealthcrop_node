@@ -288,3 +288,17 @@ test("placeOrder: a lost reply is looked up once by our own reference; nothing f
   const early = await n.placeOrder({ type: "p" }, { isin: "INF999X01ZZ9", ucc: "WC1", master }).catch(n.orderProblem);
   assert.equal(early, "No order was placed: This scheme is not available on the exchange.");
 });
+
+test("every bank on file goes to NSE, the default first, with its type and MICR", () => {
+  const bank = (account_number, more) => ({ account_number, ifsc_code: "hdfc0000001", ...more });
+  const input = (bank_accounts) => ({ ...PERSON, bank: undefined, ...(({ banks, cheque_name, div_pay_mode }) => ({ banks, cheque_name, div_pay_mode }))(n.uccInput({ name: "A B", bank_accounts }, "X")) });
+  const row = n.uccPayload(input([bank("987654321", { account_type: "CB", cheque_name: "A RAO", div_pay_mode: "04" }), bank("123456789", { micr_no: "700240002", cheque_name: "NOT THIS" })]));
+  assert.deepEqual([1, 2, 3].map((i) => ["account_type", "account_no", "micr_no", "ifsc_code", "default_bank_flag"].map((k) => row[`${k}_${i}`])), [
+    ["CB", "987654321", "", "HDFC0000001", "Y"], ["SB", "123456789", "700240002", "HDFC0000001", "N"], ["", "", "", "", ""]]);
+  assert.deepEqual([row.cheque_name, row.div_pay_mode], ["A RAO", "04"]);
+  // Saved before these questions existed: savings, direct credit, as until now.
+  const old = n.uccPayload(input([bank("123456789")]));
+  assert.deepEqual([old.account_type_1, old.micr_no_1, old.cheque_name, old.div_pay_mode, Object.keys(old).length], ["SB", "", "", "02", Object.keys(row).length]);
+  assert.throws(() => n.uccPayload(input([bank("123456789"), bank("12")])), /bank account number/);
+  assert.throws(() => n.uccPayload(input([])), /bank account number, bank IFSC/);
+});
