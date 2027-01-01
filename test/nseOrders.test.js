@@ -219,6 +219,18 @@ test("UCC: a missing or malformed answer is refused by name before anything is s
   }
 });
 
+test("a DigiLocker address over 120 characters continues on line 2, with nothing lost", () => {
+  const a = PERSON.address;
+  const line1 = `S/O: Ram Rao,FLAT NO 5,${"LONG COLONY,".repeat(8)}North District,Kerala,682001`;
+  assert.ok(line1.length > 120);
+  const row = n.uccPayload({ ...PERSON, address: { ...a, line1, line2: "Kochi" } });
+  assert.ok(row.address_1.length <= 120 && row.address_2.length <= 120);
+  assert.equal(`${row.address_1},${row.address_2}`, `${line1}, Kochi`);
+  const short = n.uccPayload({ ...PERSON, address: { ...a, line2: "Kochi" } });
+  assert.deepEqual([short.address_1, short.address_2], ["12 Long Street", "Kochi"]);
+  assert.throws(() => n.uccPayload({ ...PERSON, address: { ...a, line1: "A ".repeat(200) } }), /KYC: .*address/);
+});
+
 test("placeOrder: a lost reply is looked up once by our own reference; nothing found stays unconfirmed", async () => {
   const place = async (answer, rows = []) => {
     const sent = [];

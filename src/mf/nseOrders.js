@@ -438,6 +438,15 @@ const pastDay = (v) => {
   const t = Date.parse(`${s(v).slice(0, 10)}T00:00:00Z`);
   return t < Date.now() && new Date(t).toISOString().slice(0, 10) === s(v).slice(0, 10);
 };
+// NSE takes 120 characters a line; DigiLocker gives the whole address as one line, often longer.
+// The rest moves to line 2, broken at a comma or space. Nothing is cut off.
+const addressLines = (a) => {
+  const line = s(a?.line1);
+  if (line.length <= 120) return [line, s(a?.line2)];
+  const head = line.slice(0, 120);
+  const at = Math.max(head.lastIndexOf(","), head.lastIndexOf(" ")) + 1 || 120;
+  return [line.slice(0, at).replace(/[,\s]+$/, ""), [line.slice(at).trim(), s(a.line2)].filter(Boolean).join(", ")];
+};
 // What NSE needs to register the account, and what a usable value looks like.
 const UCC_ANSWERS = [
   ["client code", (u) => /^[A-Z0-9]{1,10}$/i.test(s(u.client_code))],
@@ -448,7 +457,7 @@ const UCC_ANSWERS = [
   ["date of birth", (u) => pastDay(u.dob)],
   ["mobile number", (u) => normalizeMobile(u.mobile)],
   ["email", (u) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s(u.email)) && s(u.email).length <= 50],
-  ["address", (u) => s(u.address?.line1) && s(u.address.line1).length <= 120],
+  ["address", (u) => s(u.address?.line1) && addressLines(u.address).every((l) => l.length <= 120)],
   ["city", (u) => s(u.address?.city)],
   ["pincode", (u) => /^[1-9]\d{5}$/.test(s(u.address?.pincode))],
 ];
@@ -464,6 +473,7 @@ const UCC_ANSWERS = [
 function uccPayload(u) {
   const row = Object.fromEntries(UCC_KEYS.map((k) => [k, ""]));
   const a = u.address || {};
+  const [address_1, address_2] = addressLines(a);
   const b = u.bank || {};
   const demat = !!(s(u.dp_id) && s(u.client_id));
   const bad = UCC_ANSWERS.filter(([, ok]) => !ok(u)).map(([label]) => label);
@@ -490,8 +500,8 @@ function uccPayload(u) {
     ifsc_code_1: s(b.ifsc).toUpperCase(),
     default_bank_flag_1: "Y",
     div_pay_mode: "02", // direct credit
-    address_1: s(a.line1),
-    address_2: s(a.line2),
+    address_1,
+    address_2,
     address_3: s(a.line3),
     city: s(a.city).toUpperCase(),
     state: stateCode(a.state),
