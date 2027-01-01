@@ -56,6 +56,8 @@ async function run(handler, req, { add = () => ({ status: "success", data: { cli
       CLIENTCOMMON183: () => ({ reg_details: [{ ...body.reg_details[0], reg_id: "1", reg_status: nse.register, reg_remark: nse.register === "REG_SUCCESS" ? "" : "Invalid state" }] }),
       FATCA: () => ({ reg_details: [{ ...body.reg_details?.[0], reg_id: "2", reg_status: nse.fatca || "REG_SUCCESS", reg_remark: nse.fatca ? "Invalid TIN" : "" }] }),
       eLOG: () => ({ ...body, elog_status: nse.elog || "100", elog_status_message: nse.elog ? "PAN does not match" : "eLog Uploaded Successfully!!" }),
+      KYC_CHECK: () => nse.kyc || { pan: body.pan_no, kyc_status: "S", kyc_status_remark: "KYC Validated" },
+      EKYCREG: () => ({ link: "https://nseinvest.com/ekyc/1", message: "EKYC FRESH REGISTRATION REQUEST RECEVIED" }),
       GET_LINK: () => ({ firstHolderLink: "https://nseinvest.com/mf/abc" }),
       CLIENT_DETAIL_REPORT: () => ({ response_status: "S", report_data: now ? [now] : [] }),
     }[name]();
@@ -79,6 +81,26 @@ async function run(handler, req, { add = () => ({ status: "success", data: { cli
 const add = (opts, investor = INVESTOR) => run(c.addUcc, { investor, body: { ...BODY } }, opts);
 const status = (opts) => run(c.kycBseStatus, { ucc: "ASH1234567", investor: withUcc, body: {} }, opts);
 const row = (over = {}) => ({ client_code: "ASH1234567", ucc_status: "Inactive", ucc_remediation: "FATCA Upload is pending", primary_holder_pan: PAN, ...over });
+
+test("a PAN without valid KYC opens nothing and brings the KYC link; one link per PAN", async () => {
+  const kyc = { kyc_status: "F", kyc_status_remark: "NOT AVAILABLE" };
+  const r = await add({ add: down, mode: "production", nse: { ...nseOk, kyc } });
+  assert.equal(r.code, 422);
+  assert.equal(r.sent("CLIENTCOMMON183").length, 0);
+  assert.equal(r.body.nse.approval_link, "https://nseinvest.com/ekyc/1");
+  assert.match(r.body.message, /KYC is not valid yet \(not available\)/);
+  assert.match(r.calls.find(([x]) => x === "EKYCREG")[2], /\/api\/v1\/EKYC\/EKYCREG$/);
+  assert.deepEqual(r.sent("EKYCREG")[0], { amcCode: "AXF", panNo: PAN, mobileNo: "9876543210", invEmail: "a@b.in" });
+  assert.equal((await add({ add: down, mode: "production", nse: { ...nseOk, kyc } })).sent("EKYCREG").length, 0);
+});
+
+test("a KYC service that is down is not called an invalid PAN, and still opens nothing", async () => {
+  for (const nse of [{ ...nseOk, kyc: { kyc_status: "F", kyc_status_remark: "SERVICE NOT REACHABLE" } }, { ...nseOk, down: ["KYC_CHECK"] }]) {
+    const r = await add({ add: down, mode: "production", nse });
+    assert.match(r.body.message, /could not check/);
+    assert.deepEqual([r.sent("CLIENTCOMMON183").length, r.sent("EKYCREG").length], [0, 0]);
+  }
+});
 
 test("both accounts open under one client code, and the investor gets NSE's approval link", async () => {
   const r = await add();
@@ -173,7 +195,7 @@ const stored = (investor) => ({ ...investor, kyc: withUcc.kyc });
 
 test("register, FATCA, eLOG, then the approval link, from the stored answers", async () => {
   const r = await add();
-  assert.deepEqual(nseCalls(r), ["CLIENT_DETAIL_REPORT", "CLIENTCOMMON183", "FATCA", "eLOG", "GET_LINK"]);
+  assert.deepEqual(nseCalls(r), ["CLIENT_DETAIL_REPORT", "KYC_CHECK", "CLIENTCOMMON183", "FATCA", "eLOG", "GET_LINK"]);
   const f = r.sent("FATCA")[0].reg_details[0];
   assert.deepEqual([f.po_bir_inc, f.co_bir_inc, f.srce_wealt, f.inc_slab, f.pep_flag], ["NAGPUR", "IN", "01", "33", "N"]);
   // The investor's own IP and moment, in IST: 20:10 UTC on 31 Dec is already 1 Jan.
@@ -228,6 +250,7 @@ test("a registration whose reply was lost still gets its FATCA and eLOG", async 
   const sent = [];
   const post = async (path, body) => {
     sent.push(path.split("/").pop());
+    if (path.endsWith("KYC_CHECK")) return { kyc_status: "S" };
     if (path.endsWith("CLIENTCOMMON183")) throw new Error("timeout");
     if (path.endsWith("REPORT")) return { report_data: sent.includes("CLIENTCOMMON183") ? [row()] : [] };
     if (path.endsWith("FATCA")) return { reg_details: [{ reg_status: "REG_SUCCESS" }] };
@@ -235,7 +258,7 @@ test("a registration whose reply was lost still gets its FATCA and eLOG", async 
     return { firstHolderLink: "https://nseinvest.com/mf/abc" };
   };
   assert.equal((await n.openAccount(n.uccInput(INVESTOR, "ASH1234567"), { post })).status, "pending");
-  assert.deepEqual(sent, ["CLIENT_DETAIL_REPORT", "CLIENTCOMMON183", "CLIENT_DETAIL_REPORT", "FATCA", "eLOG", "GET_LINK"]);
+  assert.deepEqual(sent, ["CLIENT_DETAIL_REPORT", "KYC_CHECK", "CLIENTCOMMON183", "CLIENT_DETAIL_REPORT", "FATCA", "eLOG", "GET_LINK"]);
 });
 
 test("admin onboarding: the declared answers come from body.fatca; null means not declared", async () => {
@@ -342,7 +365,7 @@ test("production: registration, FATCA, eLOG and link once each, and no request t
   for (const base of [DEMO, "https://bse.example.org"]) for (const token of ["t", ""]) {
     const r = await add({ mode: "production", base, token });
     assert.deepEqual([r.code, r.body.status, r.body.bse_account, r.body.kyc.kyc_status, r.body.data.client_code], [200, "success", "not_live", "pending", "ASH1234567"]);
-    assert.deepEqual(r.calls.map(([x]) => x), ["CLIENT_DETAIL_REPORT", ...WRITES]);
+    assert.deepEqual(r.calls.map(([x]) => x), ["CLIENT_DETAIL_REPORT", "KYC_CHECK", ...WRITES]);
     assert.deepEqual(toBse(r), []);
   }
   const body = { ...BODY, mobile: "9876543210", gender: "female", occupation: "homemaker", address: { ...BODY.address, city: "Pune", state: "Maharashtra" }, fatca: FATCA };

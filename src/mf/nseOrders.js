@@ -629,6 +629,41 @@ const approvalLink = async (ref, post = nsePost, productType = "CL_ACT") => {
   return /^https:\/\//i.test(link) ? link : "";
 };
 
+// NSE's KYC link names the fund house the registration goes through; AXF is the one in NSE's own sample.
+const EKYC_AMC = "AXF";
+// One link per PAN: every request emails the investor. ponytail: in memory, a restart asks NSE again.
+const kycLinks = {};
+
+/**
+ * Is this PAN KYC-validated (NSE KYC_CHECK, read-only)? { status: "valid" | "invalid" | "unknown",
+ * message, link }. Seen live 2027-01-01: S "KYC Validated", F "NOT AVAILABLE" (no such KYC), and
+ * F "SERVICE NOT REACHABLE", which says nothing about the PAN. Invalid brings NSE's link to do KYC.
+ */
+async function panKyc(u, { post = nsePost } = {}) {
+  const pan = s(u.pan).toUpperCase();
+  const unknown = { status: "unknown", message: "We could not check your PAN's KYC right now. Please try again in a few minutes.", link: "" };
+  if (!pan) return unknown;
+  let reply;
+  try {
+    reply = await post("utility/KYC_CHECK", { pan_no: pan }, { timeout: 8000 });
+  } catch (e) {
+    console.error("[nse] PAN KYC not checked:", e.message);
+    return unknown;
+  }
+  const status = s(reply?.kyc_status).toUpperCase();
+  const remark = s(reply?.kyc_status_remark);
+  if (status === "S") return { status: "valid", message: "", link: "" };
+  if (!status || /reachable|time.?out|error|try again/i.test(remark)) return unknown;
+  if (!kycLinks[pan]) {
+    const body = { amcCode: EKYC_AMC, panNo: pan, mobileNo: normalizeMobile(u.mobile), invEmail: s(u.email) };
+    const made = await post("EKYC/EKYCREG", body, { timeout: 8000, version: "v1" }).catch((e) => console.error("[nse] no KYC link:", e.message));
+    if (/^https:\/\//i.test(s(made?.link))) kycLinks[pan] = s(made.link);
+  }
+  const link = kycLinks[pan] || "";
+  const next = link ? "Complete your KYC on the link, then continue here." : "Please contact support to complete your KYC.";
+  return { status: "invalid", message: `Your PAN's KYC is not valid yet${remark ? ` (${remark.toLowerCase()})` : ""}. ${next}`, link };
+}
+
 /** A code is this investor's account only when NSE has it under their PAN. */
 const samePan = (client, pan) => Boolean(client?.pan) && client.pan === s(pan).toUpperCase();
 
@@ -657,8 +692,10 @@ async function openAccount(u, { existing = false, post = nsePost, until = Infini
   }
   if (now.status === "missing") {
     if (problem) return result("failed", problem);
-    // 20 s to register, 8 s to look again if that reply is lost.
-    if (left() < 28000) return result("failed", "The exchange was too slow, so your account was not opened. Please submit again.");
+    // 8 s for the PAN check, 20 s to register, 8 s to look again if that reply is lost.
+    if (left() < 36000) return result("failed", "The exchange was too slow, so your account was not opened. Please submit again.");
+    const kyc = await panKyc(u, { post });
+    if (kyc.status !== "valid") return result("failed", kyc.message, kyc.link);
     try {
       await registerUcc(u, { post });
       now = { status: "pending", message: "", pan: s(u.pan).toUpperCase() };
@@ -716,6 +753,7 @@ module.exports = {
   uccNotOnBse,
   uccInput,
   clientStatus,
+  panKyc,
   approvalLink,
   openAccount,
   nseMaster,

@@ -59,12 +59,12 @@ const remarkOf = (b) =>
   b && typeof b === "object" ? [b.response_status_remarks, b.error_remark, b.remark, b.message].find((v) => v && String(v).trim()) || null : null;
 const failed = (b) => b && typeof b === "object" && /^(f|fail|failed|failure)$/i.test(String(b.response_status ?? b.status ?? "").trim());
 
-/** POST /nsemfdesk/api/v2/<path>. Parsed JSON, or the raw text for file downloads. */
-async function nsePost(path, body, { timeout = 60000, http = axios } = {}) {
+/** POST /nsemfdesk/api/<version>/<path>. Parsed JSON, or the raw text for file downloads. */
+async function nsePost(path, body, { timeout = 60000, http = axios, version = "v2" } = {}) {
   if (!configured()) throw new NseError("NSE is not configured.", { notSent: true });
   let res;
   try {
-    res = await http.post(`${baseUrl()}/nsemfdesk/api/v2/${path}`, body, {
+    res = await http.post(`${baseUrl()}/nsemfdesk/api/${version}/${path}`, body, {
       headers: headers(),
       timeout,
       validateStatus: () => true,

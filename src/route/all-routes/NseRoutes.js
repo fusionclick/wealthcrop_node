@@ -5,11 +5,19 @@
 const router = require("express").Router();
 const { requireInvestor, requireMatchingUcc, requireLiveBse } = require("../../middleware/requireInvestor");
 const nse = require("../../mf/nseOrders");
+const controller = require("../../controllers/StarMFController");
 const { recordMandate, storedMandates } = require("../../mf/mandate");
 
 const auth = [requireLiveBse, requireInvestor, requireMatchingUcc];
 const fail = (res, e) => res.status(502).json({ status: "error", exchange: "NSE", message: nse.neutral(e.message) });
 const bankOf = (inv) => (inv?.bank_accounts || [])[0] || {};
+
+// The KYC page asks this before the bank step. The PAN is the investor's stored one, never the body's.
+router.post("/kyc-check", requireInvestor, async (req, res) => {
+  if (!controller.nseAccounts()) return res.json({ status: "unknown", message: "", link: "" });
+  const kyc = await nse.panKyc(nse.uccInput(req.investor, ""));
+  return res.json({ ...kyc, message: nse.neutral(kyc.message) });
+});
 
 router.post("/mandate", ...auth, async (req, res) => {
   const amount = Number(req.body?.data?.amount);
