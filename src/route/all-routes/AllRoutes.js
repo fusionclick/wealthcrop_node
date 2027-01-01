@@ -156,6 +156,7 @@ router.post("/nse-scheme", async (req, res) => {
 });
 
 // QA B3 — NSE NMF II: the investor's NSE UCC and mandate (the fallback exchange's prerequisites).
+router.use("/", require("./NseOnboardingRoutes"));
 router.use("/nse", require("./NseRoutes"));
 
 // NFT

@@ -42,6 +42,8 @@ app.options("*", cors({ origin: allowedOrigins }));
 // because express.json() skips a request whose body is already parsed — every other route
 // therefore keeps the 100kb default rather than the whole API inheriting a 25mb ceiling.
 app.use("/api/cas/import", express.json({ limit: "25mb" }));
+// Laravel sends one signed form or cheque image (4 MB at most) as base64.
+app.use("/api/internal/nse/onboarding", express.json({ limit: "6mb" }));
 app.use(express.json());
 
 app.use((req, res, next) => {

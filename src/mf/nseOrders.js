@@ -838,6 +838,14 @@ const uccNotOnBse = (reply) => {
 };
 
 module.exports = {
+  GENDER,
+  occupationOf,
+  stateCode,
+  addressLines,
+  nomination,
+  isoToDmy,
+  rowResult,
+  lostReply,
   neutral,
   orderProblem,
   samePan,

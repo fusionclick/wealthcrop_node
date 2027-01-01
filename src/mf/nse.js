@@ -16,7 +16,15 @@ const axios = require("axios");
 
 const env = (k) => String(process.env[k] || "").trim();
 const configured = () => ["NSE_LOGIN_ID", "NSE_MEMBER_CODE", "NSE_MEMBER_KEY", "NSE_API_SECRET"].every((k) => env(k));
-const baseUrl = () => (env("NSE_BASE_URL") || "https://www.nseinvest.com").replace(/\/$/, "");
+// NSE_ENV=uat is NSE's test system (API document p.4). Unset means production, as before.
+const uat = () => env("NSE_ENV").toLowerCase() === "uat";
+const baseUrl = () => (env("NSE_BASE_URL") || (uat() ? "https://nseinvestuat.nseindia.com" : "https://www.nseinvest.com")).replace(/\/$/, "");
+/** Test data must never reach the real exchange, nor a real investor the test one. */
+function environmentProblem() {
+  const testHost = /uat/i.test(new URL(baseUrl()).hostname);
+  if (uat() !== testHost) return "NSE_ENV and NSE_BASE_URL point at different NSE systems.";
+  return uat() && process.env.NODE_ENV === "production" ? "The production server cannot use NSE's test system." : "";
+}
 
 function encryptedPassword(apiSecret, memberKey) {
   const iv = crypto.randomBytes(16);
@@ -62,6 +70,8 @@ const failed = (b) => b && typeof b === "object" && /^(f|fail|failed|failure)$/i
 /** POST /nsemfdesk/api/<version>/<path>. Parsed JSON, or the raw text for file downloads. */
 async function nsePost(path, body, { timeout = 60000, http = axios, version = "v2" } = {}) {
   if (!configured()) throw new NseError("NSE is not configured.", { notSent: true });
+  const wrong = environmentProblem();
+  if (wrong) throw new NseError(wrong, { notSent: true });
   let res;
   try {
     res = await http.post(`${baseUrl()}/nsemfdesk/api/${version}/${path}`, body, {
@@ -86,4 +96,4 @@ async function nsePost(path, body, { timeout = 60000, http = axios, version = "v
   return data;
 }
 
-module.exports = { nsePost, NseError, configured, encryptedPassword, remarkOf };
+module.exports = { nsePost, NseError, configured, environmentProblem, encryptedPassword, remarkOf };
