@@ -241,7 +241,7 @@ async function kycReport(form, { post = nsePost } = {}) {
   return Object.fromEntries(await Promise.all(holders.map(async (h) => {
     const row = h.pan && rowsOf(reply).find((r) => s(r.client_pan).toUpperCase() === h.pan);
     if (row) return [h.id, { status: said(row.kyc_status), remark: maskPan(s(row.status_remark)) }];
-    const valid = h.pan && (await panKyc(h, { post })).status === "valid";
+    const valid = h.pan && (await panKyc(h, { post, tries: 3 })).status === "valid";
     return [h.id, { status: valid ? "done" : "unknown", remark: "" }];
   })));
 }

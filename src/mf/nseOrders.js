@@ -714,9 +714,10 @@ const approvalLink = async (ref, post = nsePost, productType = "CL_ACT") => {
 /**
  * Is this PAN KYC-validated (NSE KYC_CHECK, read-only)? { status: "valid" | "invalid" | "unknown",
  * message, remark }. Seen live 2027-01-01: S "KYC Validated", F "NOT AVAILABLE" (no such KYC), and
- * F "SERVICE NOT REACHABLE", which says nothing about the PAN.
+ * F "SERVICE NOT REACHABLE", which says nothing about the PAN. Seen live 2027-01-02: the first
+ * request after a quiet spell hangs and the next answers in 2 s, hence `tries` (8 s each).
  */
-async function panKyc(u, { post = nsePost } = {}) {
+async function panKyc(u, { post = nsePost, tries = 1 } = {}) {
   const pan = s(u.pan).toUpperCase();
   const unknown = { status: "unknown", message: "We could not check your PAN's KYC right now. Please try again in a few minutes.", remark: "" };
   if (!pan) return unknown;
@@ -725,7 +726,7 @@ async function panKyc(u, { post = nsePost } = {}) {
     reply = await post("utility/KYC_CHECK", { pan_no: pan }, { timeout: 8000 });
   } catch (e) {
     console.error("[nse] PAN KYC not checked:", e.message);
-    return unknown;
+    return tries > 1 ? panKyc(u, { post, tries: tries - 1 }) : unknown;
   }
   const status = s(reply?.kyc_status).toUpperCase();
   const remark = s(reply?.kyc_status_remark);

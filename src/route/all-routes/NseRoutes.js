@@ -15,7 +15,7 @@ const bankOf = (inv) => (inv?.bank_accounts || [])[0] || {};
 // The KYC page asks this before the bank step. The PAN is the investor's stored one, never the body's.
 router.post("/kyc-check", requireInvestor, async (req, res) => {
   if (!controller.nseAccounts()) return res.json({ status: "unknown", message: "", remark: "" });
-  const kyc = await nse.panKyc(nse.uccInput(req.investor, ""));
+  const kyc = await nse.panKyc(nse.uccInput(req.investor, ""), { tries: 3 });
   const amcs = Object.entries(nse.EKYC_AMCS).map(([value, label]) => ({ value, label }));
   return res.json({ ...kyc, message: nse.neutral(kyc.message), ...(kyc.status === "invalid" && { amcs }) });
 });
