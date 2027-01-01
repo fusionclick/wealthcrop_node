@@ -177,9 +177,9 @@ test("files go to their own upload API under our own file name", async () => {
 });
 
 test("the steps are only the ones this investor needs", () => {
-  assert.deepEqual(A.stepsFor(make()), ["ucc", "fatca_primary", "elog", "link"]);
+  assert.deepEqual(A.stepsFor(make()), ["ucc", "fatca_primary", "link"]);
   assert.deepEqual(A.stepsFor(make({ paperless_flag: "P" })), ["ucc", "fatca_primary", "file_aof", "link"]);
-  assert.deepEqual(A.stepsFor(make({ holding_nature: "AS", has_third_holder: "Y" }), ["cheque_1"]), ["ucc", "fatca_primary", "fatca_second", "fatca_third", "elog", "file_cheque_1", "link"]);
+  assert.deepEqual(A.stepsFor(make({ holding_nature: "AS", has_third_holder: "Y" }), ["cheque_1"]), ["ucc", "fatca_primary", "fatca_second", "fatca_third", "file_cheque_1", "link"]);
 });
 
 // ── Registering, once ─────────────────────────────────────────────────────────────────────
@@ -362,7 +362,7 @@ test("routes: the field list is open, the rest needs the service secret, and a c
     process.env.ORDER_SYNC_SECRET = "s";
     assert.equal((await call("check", {}, "wrong")).status, 403);
     const check = (await (await call("check", { form: make() }, "s")).json()).data;
-    assert.deepEqual([check.errors, check.steps, check.people[0].name], [{}, ["ucc", "fatca_primary", "elog", "link"], "ASHA RAO"]);
+    assert.deepEqual([check.errors, check.steps, check.people[0].name], [{}, ["ucc", "fatca_primary", "link"], "ASHA RAO"]);
     delete process.env.NSE_LOGIN_ID;
     assert.equal((await call("step", { step: "ucc", form: make(), code: CODE }, "s")).status, 503);
     assert.equal((await call("constructor", {}, "s")).status, 404);

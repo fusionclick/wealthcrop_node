@@ -141,10 +141,15 @@ function uploadBody(type, form, code, file) {
 }
 
 // ── Steps ─────────────────────────────────────────────────────────────────────────────────
-/** Every step this application needs, in order. FATCA, eLOG and files name a client NSE must already have. */
+/**
+ * Every step this application needs, in order. FATCA and files name a client NSE must already have.
+ * No "elog": NSE takes it only from a "trusted" member and refused ours (2027-01-02). The holders approve
+ * on NSE's own link instead, and the account completes only when NSE's reports show that.
+ * ponytail: runStep still knows "elog"; if NSE makes us a trusted member, list it here again for paperless forms.
+ */
 function stepsFor(form, uploaded = []) {
   const files = documentsFor(form).filter((d) => d.required || uploaded.includes(d.type)).map((d) => `file_${d.type}`);
-  return ["ucc", ...people(form).map((p) => `fatca_${p.id}`), ...(form.paperless_flag === "P" ? [] : ["elog"]), ...files, "link"];
+  return ["ucc", ...people(form).map((p) => `fatca_${p.id}`), ...files, "link"];
 }
 
 const done = (ref = "", remark = "", more = {}) => ({ status: "done", ref: s(ref), remark: s(remark), ...more });
