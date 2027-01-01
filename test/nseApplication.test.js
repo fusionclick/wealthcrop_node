@@ -309,6 +309,18 @@ test("a PAN the KYC report does not list is settled by NSE's PAN check, and only
   assert.deepEqual(await says(() => ({ kyc_status: "S" }), [{ client_pan: pan, kyc_status: "F" }]), { got: "failed", asked: [] });
 });
 
+test("a correction is sent again only for our own, still inactive client", async () => {
+  const held = (ucc_status, primary_holder_pan = make().primary_holder_pan) => fakeNse({ CLIENT_DETAIL_REPORT: () => ({ response_status: "S", report_data: [{ client_code: CODE, primary_holder_pan, ucc_status }] }) });
+  const nse = held("Inactive");
+  await A.modifyClient(make({ account_no_1: "0099990000001234" }), CODE, nse);
+  const row = nse.calls.find(([n]) => n === "CLIENTCOMMON183")[1].reg_details[0];
+  assert.deepEqual([row.client_code, row.account_no_1], [CODE, "0099990000001234"]); // zeros in front stay
+  for (const no of [held("Active"), held("Inactive", "ZZZPZ9999Z"), fakeNse()]) {
+    await assert.rejects(A.modifyClient(make(), CODE, no), /cannot be corrected here/);
+    assert.ok(!no.names().includes("CLIENTCOMMON183"));
+  }
+});
+
 test("after registration: fresh KYC, resend, and bank changes", async () => {
   const nse = fakeNse({
     EKYCREG: () => ({ link: "https://nse.example/ekyc", message: "" }),

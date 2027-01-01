@@ -372,4 +372,18 @@ async function changeBank(code, action, bank, { post = nsePost } = {}) {
   return s(result.error_remark);
 }
 
-module.exports = { seedForm, uccRow, fatcaRow, elogRow, uploadBody, stepsFor, runStep, kycReport, reconcile, resend, freshKyc, changeBank, maskPan, COMMON_KEYS, UBO_KEYS };
+/**
+ * Sends the whole form again for a client NSE still calls inactive: it takes no CLIENTBANKDTL then and
+ * says "KINDLY USE UCC MODIFICATION" (live, 2027-01-02). An active account is never sent again.
+ * NSE's document names no separate call for a modification, so this one is not proven until NSE accepts it.
+ */
+async function modifyClient(raw, code, { post = nsePost } = {}) {
+  const form = cleanForm(raw);
+  const bad = Object.values(formErrors(form));
+  if (bad.length) throw new NseError(`Please correct: ${bad.slice(0, 5).join("; ")}`, { notSent: true });
+  const found = await clientStatus(code, { post });
+  if (found.status !== "pending" || !samePan(found, s(form.primary_holder_pan))) throw new NseError("This account cannot be corrected here. Please check its status.", { notSent: true });
+  return s(rowResult(await post("registration/CLIENTCOMMON183", { reg_details: [uccRow(form, code)] }, { timeout: 25000 }), "reg_details", "reg_status", "reg_remark").reg_remark);
+}
+
+module.exports = { modifyClient, seedForm, uccRow, fatcaRow, elogRow, uploadBody, stepsFor, runStep, kycReport, reconcile, resend, freshKyc, changeBank, maskPan, COMMON_KEYS, UBO_KEYS };

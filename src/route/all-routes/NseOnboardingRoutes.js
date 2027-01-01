@@ -34,6 +34,7 @@ const OPS = {
   ekyc: (b) => app.freshKyc(b.form, b.holder, b.amc).then((link) => ({ link })),
   resend: (b) => app.resend(b.code).then(() => ({})),
   bank: (b) => app.changeBank(b.code, b.action, b.bank).then((remark) => ({ remark })),
+  modify: (b) => app.modifyClient(b.form, b.code).then((remark) => ({ remark })),
 };
 
 router.post("/internal/nse/onboarding/:op", requireService, async (req, res) => {
